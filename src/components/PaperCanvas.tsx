@@ -9,6 +9,7 @@ import {
   Trash2,
   Undo2,
   Loader2,
+  Hand,
 } from "lucide-react";
 import {
   DrawingTool,
@@ -140,6 +141,7 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
   const [tool, setTool] = useState<DrawingTool>("pen");
   const [color, setColor] = useState<string>("#254EDB");
   const [strokeWidth, setStrokeWidth] = useState<number>(3.5);
+  const [pencilOnly, setPencilOnly] = useState<boolean>(false);
   const [redoStack, setRedoStack] = useState<InkStroke[][]>([]);
   const [undoStack, setUndoStack] = useState<InkStroke[][]>([]);
 
@@ -198,6 +200,9 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (pencilOnly && e.pointerType === "touch") {
+      return;
+    }
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = toVirtualPoint(e);
     isDrawingRef.current = true;
@@ -425,6 +430,26 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
           </button>
           <button
             type="button"
+            onClick={() => setPencilOnly((p) => !p)}
+            title={
+              pencilOnly
+                ? "Apple Pencil Only (Palm Rejection ON — fingers scroll)"
+                : "Draw with Touch, Mouse, or Apple Pencil"
+            }
+            className={`min-h-[44px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              pencilOnly
+                ? "bg-emerald-600 text-white"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Hand className="w-4 h-4" />
+            <span className="hidden md:inline">
+              {pencilOnly ? "Pencil Only" : "Palm Reject"}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleClear}
             disabled={strokes.length === 0}
             title="Clear Ink Layer"
@@ -618,7 +643,10 @@ export const PaperCanvas: React.FC<PaperCanvasProps> = ({
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
             onPointerCancel={handlePointerUp}
-            className="ink-surface relative z-10 w-full h-full cursor-crosshair"
+            className={`${
+              pencilOnly ? "touch-pan-y select-none" : "ink-surface"
+            } relative z-10 w-full h-full cursor-crosshair`}
+            style={{ WebkitTouchCallout: "none" }}
           />
         </div>
       </div>

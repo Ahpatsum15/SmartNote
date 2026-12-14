@@ -13,6 +13,9 @@ import {
   MousePointer,
   ZoomIn,
   ZoomOut,
+  FolderOpen,
+  List,
+  X,
 } from "lucide-react";
 import { InkStroke, PdfAnnotationItem, PdfDocumentRecord } from "../types/vault";
 
@@ -43,6 +46,8 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   const [scale, setScale] = useState(1.25);
   const [tool, setTool] = useState<PdfTool>("highlight");
   const [highlightColor, setHighlightColor] = useState("#F59E0B");
+  const [showLibraryDrawer, setShowLibraryDrawer] = useState(false);
+  const [showAnnotationsDrawer, setShowAnnotationsDrawer] = useState(false);
   const [draftRect, setDraftRect] = useState<{
     x: number;
     y: number;
@@ -263,10 +268,29 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   );
 
   return (
-    <div className="flex flex-1 h-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117]">
+    <div className="relative flex flex-1 h-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117]">
+      {showLibraryDrawer && (
+        <div
+          onClick={() => setShowLibraryDrawer(false)}
+          className="fixed inset-0 z-30 bg-slate-950/40 md:hidden"
+        />
+      )}
+      {showAnnotationsDrawer && (
+        <div
+          onClick={() => setShowAnnotationsDrawer(false)}
+          className="fixed inset-0 z-30 bg-slate-950/40 xl:hidden"
+        />
+      )}
+
       {/* Left PDF Library Column */}
-      <aside className="w-64 shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex flex-col hidden md:flex">
-        <div className="p-3 border-b border-[#E2E6EC] dark:border-[#242B38] flex items-center justify-between">
+      <aside
+        className={`${
+          showLibraryDrawer
+            ? "fixed inset-y-0 left-0 z-40 w-72 shadow-2xl flex flex-col"
+            : "hidden md:flex md:w-64"
+        } shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex-col`}
+      >
+        <div className="p-3 border-b border-[#E2E6EC] dark:border-[#242B38] flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
             Research PDFs
           </span>
@@ -315,8 +339,16 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
       {/* Center PDF Viewport */}
       <div className="flex-1 flex flex-col overflow-hidden">
         {/* PDF Annotation Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setShowLibraryDrawer(true)}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 md:hidden"
+              title="PDF Library"
+            >
+              <FolderOpen className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => setTool("select")}
@@ -429,6 +461,15 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
                 <span>Extract to Note</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setShowAnnotationsDrawer(true)}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 xl:hidden"
+              title="Page Annotations"
+            >
+              <List className="w-4 h-4" />
+            </button>
           </div>
         </div>
 
@@ -618,14 +659,31 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
       </div>
 
       {/* Right Annotations Drawer */}
-      <aside className="w-72 shrink-0 border-l border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] p-4 overflow-y-auto hidden xl:block">
+      <aside
+        className={`${
+          showAnnotationsDrawer
+            ? "fixed inset-y-0 right-0 z-40 w-80 shadow-2xl block"
+            : "hidden xl:block xl:w-72"
+        } shrink-0 border-l border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] p-4 overflow-y-auto`}
+      >
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
             Annotations on Page {pageNum}
           </h3>
-          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
-            {pageAnnotations.length}
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+              {pageAnnotations.length}
+            </span>
+            {showAnnotationsDrawer && (
+              <button
+                type="button"
+                onClick={() => setShowAnnotationsDrawer(false)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 xl:hidden"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {pageAnnotations.length === 0 ? (

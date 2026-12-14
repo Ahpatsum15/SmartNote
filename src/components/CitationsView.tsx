@@ -124,7 +124,7 @@ export const CitationsView: React.FC<CitationsViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = "foliolab-references.bib";
+    a.download = "smartnote-references.bib";
     a.click();
     URL.revokeObjectURL(url);
   };

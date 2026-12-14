@@ -245,8 +245,8 @@ async function startServer() {
             return;
           }
           const patched = result.code.replace(
-            "transport.connect(createHMRHandler(handleMessage));",
-            "/* HMR disabled by DISABLE_HMR */"
+            /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+            "const transport = normalizeModuleRunnerTransport({ async connect() {}, async disconnect() {}, send() {} });"
           );
           res.type("application/javascript").send(patched);
         } catch (err) {
@@ -259,11 +259,11 @@ async function startServer() {
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`FolioLab server listening on http://0.0.0.0:${PORT}`);
+    console.log(`SmartNote server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error("Failed to start FolioLab server:", err);
+  console.error("Failed to start SmartNote server:", err);
   process.exit(1);
 });

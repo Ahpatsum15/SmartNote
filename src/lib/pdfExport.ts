@@ -222,11 +222,11 @@ export function exportNoteToPdf(note: ResearchNote, citations: CitationEntry[]):
     }
   }
 
-  const safeFileName = (note.title || "foliolab-note")
+  const safeFileName = (note.title || "smartnote-note")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
-  doc.save(`${safeFileName || "foliolab-note"}.pdf`);
+  doc.save(`${safeFileName || "smartnote-note"}.pdf`);
 }
 
 export function downloadMarkdownFile(note: ResearchNote, citations: CitationEntry[]): void {

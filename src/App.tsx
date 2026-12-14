@@ -6,6 +6,7 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   Search,
+  SlidersHorizontal,
   Sun,
   Trash2,
   Upload,
@@ -38,6 +39,8 @@ import { PdfStudioView } from "./components/PdfStudioView";
 import { CitationsView } from "./components/CitationsView";
 import { SemanticSearchModal } from "./components/SemanticSearchModal";
 import { ShareExportModal } from "./components/ShareExportModal";
+import { OpenOnIpadModal, PWAInstallTrigger } from "./components/OpenOnIpadModal";
+import { useOnlineStatus } from "./hooks/usePWAInstall";
 
 export default function App() {
   const [notes, setNotes] = useState<ResearchNote[]>([]);
@@ -47,16 +50,21 @@ export default function App() {
   const [activeNoteId, setActiveNoteId] = useState<string>("");
   const [activePdfId, setActivePdfId] = useState<string>("");
   const [sheetLayout, setSheetLayout] = useState<"split" | "markdown" | "paper">("split");
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [sidebarOpen, setSidebarOpen] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth >= 1024 : true
+  );
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [folderFilter, setFolderFilter] = useState<string>("All");
   const [isDark, setIsDark] = useState<boolean>(() => {
-    return localStorage.getItem("foliolab_theme") === "dark";
+    return localStorage.getItem("smartnote_theme") === "dark";
   });
   const [isLoadingVault, setIsLoadingVault] = useState(true);
   const [isOcrRunning, setIsOcrRunning] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
+  const [isIpadModalOpen, setIsIpadModalOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const isOnline = useOnlineStatus();
 
   const mdImportInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -72,10 +80,10 @@ export default function App() {
     const root = document.documentElement;
     if (isDark) {
       root.classList.add("dark");
-      localStorage.setItem("foliolab_theme", "dark");
+      localStorage.setItem("smartnote_theme", "dark");
     } else {
       root.classList.remove("dark");
-      localStorage.setItem("foliolab_theme", "light");
+      localStorage.setItem("smartnote_theme", "light");
     }
   }, [isDark]);
 
@@ -334,16 +342,16 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117] text-[#111827] dark:text-[#F1F5F9]">
+    <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117] text-[#111827] dark:text-[#F1F5F9] pb-[env(safe-area-inset-bottom)]">
       {/* Top Bar Contract: Zone 1 (Brand) — Zone 2 (4 Nav Links) — Zone 3 (1 Primary Action) */}
-      <header className="h-14 shrink-0 px-5 flex items-center justify-between gap-8 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
+      <header className="h-14 shrink-0 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
         {/* Zone 1: Single text element wordmark */}
         <button
           type="button"
           onClick={() => setActiveView("notebook")}
           className="text-lg font-display font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
         >
-          FolioLab
+          SmartNote
         </button>
 
         {/* Zone 2: Clean single-line navigation links */}
@@ -390,10 +398,18 @@ export default function App() {
           Loading local-first research vault...
         </div>
       ) : activeView === "notebook" ? (
-        <div className="flex-1 flex overflow-hidden">
+        <div className="relative flex-1 flex overflow-hidden">
+          {/* Backdrop for iPad / tablet sidebar slide-over */}
+          {sidebarOpen && (
+            <div
+              onClick={() => setSidebarOpen(false)}
+              className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden"
+            />
+          )}
+
           {/* Left Vault Sidebar */}
           {sidebarOpen && (
-            <aside className="w-64 shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex flex-col">
+            <aside className="fixed inset-y-0 left-0 z-40 w-72 shadow-2xl lg:static lg:w-64 lg:shadow-none shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex flex-col">
               {/* Quick Search & Actions */}
               <div className="p-3 space-y-2 border-b border-[#E2E6EC] dark:border-[#242B38]">
                 <button
@@ -477,7 +493,10 @@ export default function App() {
                           ? "bg-blue-50/80 dark:bg-blue-950/30 text-[#254EDB] dark:text-[#60A5FA]"
                           : "hover:bg-slate-50 dark:hover:bg-[#161B24] text-slate-700 dark:text-slate-200"
                       }`}
-                      onClick={() => setActiveNoteId(n.id)}
+                      onClick={() => {
+                        setActiveNoteId(n.id);
+                        if (window.innerWidth < 1024) setSidebarOpen(false);
+                      }}
                     >
                       <div className="min-w-0">
                         <div className="text-xs font-semibold truncate">{n.title}</div>
@@ -494,13 +513,20 @@ export default function App() {
                           handleDeleteNote(n.id);
                         }}
                         title="Delete Note"
-                        className="opacity-0 group-hover:opacity-100 p-1 text-slate-400 hover:text-rose-600 transition-opacity shrink-0"
+                        className={`${
+                          isActive ? "opacity-100" : "opacity-0 group-hover:opacity-100"
+                        } p-1.5 text-slate-400 hover:text-rose-600 transition-opacity shrink-0`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Open on iPad / Install App Trigger */}
+              <div className="p-3 border-t border-[#E2E6EC] dark:border-[#242B38]">
+                <PWAInstallTrigger onOpenGuide={() => setIsIpadModalOpen(true)} />
               </div>
             </aside>
           )}
@@ -592,6 +618,15 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setInspectorOpen(true)}
+                    title="Paper Settings, OCR & Backlinks"
+                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E2E6EC] dark:border-[#2C3444] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden"
+                  >
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </button>
                 </div>
               </div>
 
@@ -644,8 +679,14 @@ export default function App() {
                   allNotes={notes}
                   backlinks={backlinks}
                   onUpdatePaper={(patch) => updateNote(activeNote.id, patch)}
-                  onNavigateNoteById={(id) => setActiveNoteId(id)}
-                  onNavigateNoteByTitle={handleNavigateNoteByTitle}
+                  onNavigateNoteById={(id) => {
+                    setActiveNoteId(id);
+                    setInspectorOpen(false);
+                  }}
+                  onNavigateNoteByTitle={(title) => {
+                    handleNavigateNoteByTitle(title);
+                    setInspectorOpen(false);
+                  }}
                   onInsertOcrIntoMarkdown={() => {
                     if (!activeNote.ocrText) return;
                     const addition = `\n\n### Handwritten Notes (OCR)\n${activeNote.ocrText}`;
@@ -655,6 +696,8 @@ export default function App() {
                     notify("Appended OCR transcript to Markdown note.");
                   }}
                   onLinkMention={handleLinkUnlinkedMention}
+                  isDrawerOpen={inspectorOpen}
+                  onCloseDrawer={() => setInspectorOpen(false)}
                 />
               </div>
             </div>
@@ -722,6 +765,17 @@ export default function App() {
         onClose={() => setIsShareOpen(false)}
         onNotify={notify}
       />
+
+      <OpenOnIpadModal
+        isOpen={isIpadModalOpen}
+        onClose={() => setIsIpadModalOpen(false)}
+      />
+
+      {!isOnline && (
+        <div className="fixed bottom-5 left-5 z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">
+          Offline Mode — Local notes, ink &amp; PDFs remain available
+        </div>
+      )}
 
       {/* Non-intrusive User Action Toast */}
       {toastMsg && (

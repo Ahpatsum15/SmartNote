@@ -5,6 +5,7 @@ import {
   FileText,
   Sparkles,
   Plus,
+  X,
 } from "lucide-react";
 import {
   BacklinkMatch,
@@ -25,6 +26,8 @@ interface NoteInspectorProps {
   onNavigateNoteByTitle: (title: string) => void;
   onInsertOcrIntoMarkdown: () => void;
   onLinkMention: (sourceNoteId: string) => void;
+  isDrawerOpen?: boolean;
+  onCloseDrawer?: () => void;
 }
 
 const TEMPLATES: Array<{ id: PaperTemplate; label: string }> = [
@@ -51,11 +54,40 @@ export const NoteInspector: React.FC<NoteInspectorProps> = ({
   onNavigateNoteByTitle,
   onInsertOcrIntoMarkdown,
   onLinkMention,
+  isDrawerOpen = false,
+  onCloseDrawer,
 }) => {
   const outgoingTitles = extractWikiLinks(`${note.content}\n${note.ocrText}`);
 
   return (
-    <aside className="w-72 shrink-0 border-l border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] overflow-y-auto p-4 space-y-6 hidden xl:block">
+    <>
+      {isDrawerOpen && (
+        <div
+          onClick={onCloseDrawer}
+          className="fixed inset-0 z-30 bg-slate-950/40 xl:hidden"
+        />
+      )}
+      <aside
+        className={`${
+          isDrawerOpen
+            ? "fixed inset-y-0 right-0 z-40 w-80 shadow-2xl flex flex-col"
+            : "hidden xl:block xl:w-72"
+        } shrink-0 border-l border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] overflow-y-auto p-4 space-y-6`}
+      >
+        {isDrawerOpen && (
+          <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800 xl:hidden">
+            <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+              Page &amp; Links Inspector
+            </span>
+            <button
+              type="button"
+              onClick={onCloseDrawer}
+              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       {/* Paper Layout Customizer */}
       <section>
         <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 mb-3">
@@ -272,6 +304,7 @@ export const NoteInspector: React.FC<NoteInspectorProps> = ({
           </div>
         )}
       </section>
-    </aside>
+      </aside>
+    </>
   );
 };

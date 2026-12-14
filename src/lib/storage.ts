@@ -1,7 +1,7 @@
 import { CitationEntry, PdfDocumentRecord, ResearchNote } from "../types/vault";
 import { createSampleResearchPdf, SEED_CITATIONS, SEED_NOTES } from "./seedData";
 
-const DB_NAME = "foliolab_local_vault_v1";
+const DB_NAME = "smartnote_local_vault_v1";
 const DB_VERSION = 1;
 const STORE_NOTES = "notes";
 const STORE_CITATIONS = "citations";
