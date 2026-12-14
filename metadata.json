@@ -1,0 +1,6 @@
+{
+  "name": "FolioLab",
+  "description": "Local-first tactile research notebook with customizable paper templates, handwriting OCR, bi-directional Markdown linking, knowledge graph, PDF annotation, citation manager, and semantic search.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
