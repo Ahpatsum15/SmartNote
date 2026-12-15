@@ -50,6 +50,20 @@ function resolveApiUrl(endpoint: string, cfg: RuntimeAiConfig): string | null {
   return endpoint;
 }
 
+async function parseApiJsonOrOfflineError<T>(resp: Response, featureName: string): Promise<T> {
+  const ct = resp.headers.get("content-type") ?? "";
+  if (!ct.includes("application/json")) {
+    throw new Error(
+      `Desktop server tunnel is offline. Open Pencil Settings (⚙) on your iPad and enter a Gemini API key to run ${featureName} standalone.`
+    );
+  }
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data.error || `${featureName} request failed.`);
+  }
+  return data as T;
+}
+
 export interface OcrResponse {
   transcript: string;
   keywords: string[];
@@ -106,18 +120,23 @@ export async function runHandwritingOcr(params: {
     );
   }
 
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      imageBase64: params.imageBase64,
-      mimeType,
-      noteTitle: params.noteTitle ?? "",
-    }),
-  });
-  const data = await resp.json();
-  if (!resp.ok) throw new Error(data.error || "OCR request failed.");
-  return data as OcrResponse;
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        imageBase64: params.imageBase64,
+        mimeType,
+        noteTitle: params.noteTitle ?? "",
+      }),
+    });
+  } catch {
+    throw new Error(
+      "Offline from desktop server. Add your Gemini API key in Pencil Settings (⚙) to run Ink → LaTeX OCR directly on your iPad."
+    );
+  }
+  return parseApiJsonOrOfflineError<OcrResponse>(resp, "Ink → LaTeX OCR");
 }
 
 export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
@@ -142,13 +161,22 @@ export async function generateEmbeddings(texts: string[]): Promise<number[][]> {
       "Configure a Gemini API key in Settings to run Semantic Vector Search on iPad, or switch to Instant Keyword Search."
     );
   }
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ texts: normalized }),
-  });
-  const data = await resp.json();
-  if (!resp.ok) throw new Error(data.error || "Embedding search failed.");
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ texts: normalized }),
+    });
+  } catch {
+    throw new Error(
+      "Offline from desktop server. Switch to Instant Keyword Search or add a Gemini API key in Pencil Settings (⚙)."
+    );
+  }
+  const data = await parseApiJsonOrOfflineError<{ embeddings?: number[][] }>(
+    resp,
+    "Semantic Vector Search"
+  );
   return data.embeddings ?? [];
 }
 
@@ -366,22 +394,32 @@ export async function parseSmartCitation(
     );
   }
 
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ rawInput }),
-  });
-  const data = await resp.json();
-  if (!resp.ok) throw new Error(data.error || "Failed to parse citation");
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ rawInput }),
+    });
+  } catch {
+    throw new Error(
+      "Paste a BibTeX (@article{...}), DOI (10.xxxx/...), or arXiv ID (2305.xxxxx), or add a Gemini API key in Pencil Settings (⚙)."
+    );
+  }
+  const data = await parseApiJsonOrOfflineError<Record<string, unknown>>(
+    resp,
+    "Citation Parser"
+  );
+  let citeKey = typeof data.citeKey === "string" && data.citeKey ? data.citeKey : `ref${new Date().getFullYear()}`;
   return {
-    citeKey: data.citeKey || `ref${new Date().getFullYear()}`,
-    title: data.title || "Untitled Reference",
-    authors: Array.isArray(data.authors) ? data.authors : ["Unknown"],
+    citeKey,
+    title: (typeof data.title === "string" && data.title) || "Untitled Reference",
+    authors: Array.isArray(data.authors) ? (data.authors as string[]) : ["Unknown"],
     year: Number(data.year) || new Date().getFullYear(),
-    venue: data.venue || "Preprint",
-    doi: data.doi || undefined,
-    url: data.url || undefined,
-    abstract: data.abstract || undefined,
-    tags: Array.isArray(data.tags) ? data.tags : [],
+    venue: (typeof data.venue === "string" && data.venue) || "Preprint",
+    doi: typeof data.doi === "string" && data.doi ? data.doi : undefined,
+    url: typeof data.url === "string" && data.url ? data.url : undefined,
+    abstract: typeof data.abstract === "string" && data.abstract ? data.abstract : undefined,
+    tags: Array.isArray(data.tags) ? (data.tags as string[]) : [],
   };
 }

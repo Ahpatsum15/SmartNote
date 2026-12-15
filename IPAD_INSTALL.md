@@ -1,65 +1,68 @@
-# Installing SmartNote on Your iPad
+# Installing SmartNote on Your iPad (Linux / Windows — No Mac Required)
 
-SmartNote can be installed on your iPad in **two ways**:
-
-1. **Native iPadOS App (`.app` via Xcode + Capacitor)** — Recommended for full native `UIPencilInteraction` (**Apple Pencil Double-Tap**, **Apple Pencil Pro Squeeze**), native iPadOS Share Sheet (*Save to Files, AirDrop, Zotero, GoodNotes*), ProMotion 120Hz unlock, and 100% standalone offline operation.
-2. **Instant iPad Safari Home Screen App (PWA)** — Installable wirelessly in 10 seconds directly from Safari (*Share → Add to Home Screen*), supporting 240Hz coalesced Apple Pencil ink, Draw-and-Hold shape snapping, Scratch-to-Erase, and 2-Finger Undo / 3-Finger Redo.
+You do **not** need a Mac to install and run SmartNote as a full-screen offline app on your iPad. First, here is **why the regular Wi-Fi LAN method failed earlier**, followed by **3 Mac-free solutions** now built directly into SmartNote.
 
 ---
 
-## Option 1: Native iPadOS App (Xcode)
+## Why Same-Wi-Fi LAN Failed Earlier
 
-The repository already contains the pre-configured Xcode project in `ios/App/App.xcodeproj` alongside the native Swift Apple Pencil bridge (`plugins/smartnote-pencil/ios/Sources/SmartNotePencilPlugin/SmartNotePencilPlugin.swift`).
+1. **The `localhost` QR Code Bug (Fixed):** When opening `http://localhost:3000` on your Linux PC, the old QR code encoded `http://localhost:3000`—which told your iPad to connect to *itself* instead of your PC's Wi-Fi IP (`192.168.x.x`).
+2. **Linux Firewall & Router Isolation:** Linux firewalls (`ufw` / `firewalld`) block incoming TCP port `3000` by default, and many Wi-Fi routers isolate wireless tablets from wired/wireless PCs.
+3. **iPadOS Safari Requires HTTPS for Offline Apps:** Even if `http://192.168.x.x:3000` loads, iPad Safari disables PWA Service Workers over plain `http://`, meaning the app breaks the moment your PC turns off.
 
-### Prerequisites
-- A Mac with **Xcode 15+** installed
-- Your iPad connected via USB-C (or paired wirelessly in Xcode)
-- An Apple ID (a free Personal Team Apple ID works for installing directly onto your own iPad)
-
-### Steps
-1. Install dependencies, build the web studio, and sync into the Xcode target:
-   ```bash
-   npm install
-   npm run ios:sync
-   ```
-2. Open the Xcode project:
-   ```bash
-   npm run ios:open
-   # (or open ios/App/App.xcodeproj directly in Xcode)
-   ```
-3. In Xcode:
-   - Click **App** in the left navigator → **Signing & Capabilities**.
-   - Check **Automatically manage signing** and select your **Team** (your Apple ID).
-   - If your free Apple ID requires a unique Bundle Identifier, append your initials to `com.smartnote.research` (e.g. `com.smartnote.research.yourname`).
-   - Enable **Developer Mode** on your iPad if prompted (*Settings → Privacy & Security → Developer Mode*).
-   - Select your **iPad** in the top device picker and press **Run (`⌘R`)**.
-4. **Standalone AI on iPad (Optional):**
-   - Once SmartNote launches on your iPad, tap the **Settings (`⚙`)** button on the Pencil Toolbelt and enter your **Gemini API Key** (stored locally on your iPad) to enable offline/standalone **Handwriting → LaTeX OCR** and **Semantic Vector Search**.
-   - Direct **arXiv ID** (`2305.14314`) and **Crossref DOI** (`10.1038/...`) citation lookups work automatically without an API key.
+All three problems are solved by the methods below.
 
 ---
 
-## Option 2: Wireless iPad Safari App (No Mac Required)
+## Solution 1 (Fastest — 20 Seconds from Linux): 1-Command Verified HTTPS Tunnel
 
-1. Start SmartNote on any machine on your Wi-Fi network:
+We built a **self-verifying HTTPS tunnel** (`localhost.run` wildcard `*.app.lhr.life` over OpenSSH, with automatic `pinggy.io` port-443 fallback) directly into SmartNote. Unlike `trycloudflare.com` (whose dynamic DNS records fail to resolve with `ENOTFOUND` on campus/enterprise networks), `*.app.lhr.life` uses a pre-existing wildcard DNS record and is **automatically verified end-to-end (`HTTP 200 OK`)** by `server.ts` before printing the QR code.
+
+1. In your Linux terminal, run:
    ```bash
-   npm run dev
+   npm run ipad
    ```
-2. Click **Install on iPad (App / PWA)** in the bottom-left sidebar and scan the QR code with your iPad Camera to open it in **Safari**.
-3. Tap **Share → Add to Home Screen**. SmartNote installs to your iPad Dock/Home Screen with its app icon, launches full-screen without browser chrome, and persists your notes, inline sketches, citations, and PDFs locally in `IndexedDB`.
+2. Within ~3 seconds, SmartNote verifies the public HTTPS URL and prints a scannable **QR code** and `https://xxxx.app.lhr.life` link (or click **Install on iPad (No Mac) → Generate Instant HTTPS iPad Link** inside the browser).
+3. Point your **iPad Camera** at the QR code to open it in **Safari**.
+4. Tap **Share → Add to Home Screen**.
+5. Launch **SmartNote** from your iPad Home Screen!
+   - Because it installed over **HTTPS**, all app code, KaTeX math fonts, and the PDF engine are permanently cached on your iPad.
+   - **You can now press `Ctrl+C` and turn off your Linux PC**—SmartNote continues working full-screen offline on your iPad!
+   - Open **Pencil Settings (`⚙`)** on your iPad and paste a Gemini API key if you want offline/standalone **Ink → LaTeX OCR**.
 
 ---
 
-## Apple Pencil Gestures Supported
+## Solution 2 (Permanent Cloud URL — Always Up-to-Date): Free GitHub Pages Hosting
 
-| Gesture | Action |
-| :--- | :--- |
-| **Double-Tap Barrel** *(Pencil 2 / Pro, Native App)* | Toggles current tool ↔ **Eraser** (or follows your iPadOS *Settings → Apple Pencil* preference; customizable in `⚙` Pencil Settings) |
-| **Squeeze Barrel** *(Apple Pencil Pro, Native App)* | Summons the floating **Apple Pencil Quick Palette** directly under your hover tip |
-| **Hover Above Glass** *(iPad Pro / Air M2+)* | Live nib diameter & color / eraser radius preview ring |
-| **Draw & Hold (~0.4s)** | Snaps hand-drawn lines (with 0°/90° axis snap), rectangles, circles, ellipses, triangles, and polylines into crisp vector shapes |
-| **Scratch-Out (Zig-Zag)** | Rapidly scribble back-and-forth over handwritten ink to erase covered strokes without switching tools |
-| **2-Finger Tap on Sketch** | **Undo** last stroke |
-| **3-Finger Tap on Sketch** | **Redo** stroke |
-| **Smart Palm Rejection** | Automatically locks drawing to Apple Pencil on first Pencil contact so fingers smoothly scroll the unified Bear sheet |
-| **Tap Open Paper Tail with Pencil** | Appends a new inline sketch canvas at the bottom of the note immediately |
+Want a permanent `https://<your-username>.github.io/<repo>/` address so you never have to run your Linux PC at all?
+
+1. Push this repository to GitHub (public or private with Pages).
+2. On GitHub, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
+3. The included workflow [`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) automatically builds and publishes SmartNote over HTTPS.
+4. Open your GitHub Pages URL in iPad Safari → **Share → Add to Home Screen**.
+
+---
+
+## Solution 3 (True Native `.ipa` App Without a Mac): GitHub Cloud Xcode Build + Linux Sideload
+
+If you want the **compiled native iPadOS `.ipa` binary** (which unlocks Apple's native Swift `UIPencilInteraction` for **Apple Pencil barrel Double-Tap** and **Apple Pencil Pro Squeeze**), GitHub's cloud will compile the Xcode project for you for free—no Mac required:
+
+1. Push this repository to GitHub.
+2. Open the **Actions** tab on GitHub → **Build Native iPad App (.ipa) — No Mac Required** ([`.github/workflows/build-ipad-ipa.yml`](./.github/workflows/build-ipad-ipa.yml)).
+   - GitHub spins up a free `macos-15` + Xcode runner, compiles `ios/App/App.xcodeproj` + `SmartNotePencilPlugin.swift`, and packages **`SmartNote-iPad.ipa`**.
+3. Download **`SmartNote-iPad-ipa.zip`** from the workflow run's **Artifacts** section on your Linux PC and unzip `SmartNote-iPad.ipa`.
+4. Sideload `SmartNote-iPad.ipa` onto your iPad over USB from Linux using **[AltServer-Linux](https://github.com/NyaMisty/AltServer-Linux)** (or **[SideStore](https://sidestore.io/)** directly on your iPad) with your free Apple ID.
+
+---
+
+## Troubleshooting Direct Local Wi-Fi (Optional)
+
+If you ever specifically want plain local Wi-Fi (`http://192.168.x.x:3000`) without an internet tunnel on Linux, open TCP port `3000` in your Linux firewall:
+```bash
+# Ubuntu / Debian / Mint (UFW):
+sudo ufw allow 3000/tcp
+
+# Fedora / RHEL (firewalld):
+sudo firewall-cmd --add-port=3000/tcp
+```
+*(Note: Prefer `npm run ipad` above so iPad Safari gets HTTPS and caches the app for offline use!)*

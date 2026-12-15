@@ -1,0 +1,58 @@
+name: Build Native iPad App (.ipa) — No Mac Required
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build-ipa:
+    name: Build SmartNote-iPad.ipa on macOS Cloud Runner
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies
+        run: bun install
+
+      - name: Build production web bundle & sync Capacitor iOS
+        run: |
+          bun run build
+          ./node_modules/.bin/cap sync ios
+
+      - name: Compile unsigned iPadOS App.app with Xcode
+        run: |
+          xcodebuild \
+            -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath ios/build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            clean build
+
+      - name: Package Payload into SmartNote-iPad.ipa
+        run: |
+          mkdir -p ipa_out/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/App.app ipa_out/Payload/App.app
+          cd ipa_out
+          zip -qry ../SmartNote-iPad.ipa Payload
+
+      - name: Upload SmartNote-iPad.ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartNote-iPad-ipa
+          path: SmartNote-iPad.ipa
+          retention-days: 30
