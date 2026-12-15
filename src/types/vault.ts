@@ -2,7 +2,8 @@ export type PaperTemplate = "grid" | "dotted" | "lined" | "cornell" | "blank";
 export type PaperTint = "cream" | "white" | "slate" | "midnight";
 export type PaperSpacing = "compact" | "medium" | "wide";
 
-export type DrawingTool = "pen" | "fineliner" | "highlighter" | "eraser";
+export type InkTool = "pen" | "fineliner" | "highlighter";
+export type DrawingTool = InkTool | "eraser" | "lasso";
 
 export interface InkPoint {
   x: number; // Virtual page coordinates (0..1200) or normalized (0..1) for PDF ink
@@ -12,11 +13,13 @@ export interface InkPoint {
 
 export interface InkStroke {
   id: string;
-  tool: "pen" | "fineliner" | "highlighter";
+  tool: InkTool;
   color: string;
   width: number;
   opacity: number;
   points: InkPoint[];
+  /** True when the input device had no real pressure (mouse / finger). */
+  simulatePressure?: boolean;
 }
 
 export interface ResearchNote {
@@ -29,7 +32,18 @@ export interface ResearchNote {
   paperTint: PaperTint;
   paperSpacing: PaperSpacing;
   showMarginLine: boolean;
+  /**
+   * Legacy full-page ink layer (pre-v2). Migrated into an inline sketch block on
+   * load; kept for backwards compatibility with older vaults.
+   */
   strokes: InkStroke[];
+  /**
+   * Inline sketch blocks (Bear-style). Each sketch is referenced from the
+   * Markdown body with a line `![sketch](ink:<id>)`, so text and handwriting
+   * flow together on the same page.
+   */
+  sketches?: Record<string, SketchBlockData>;
+  pinned?: boolean;
   ocrText: string;
   ocrKeywords: string[];
   ocrEquations: string[];
@@ -38,6 +52,15 @@ export interface ResearchNote {
   embeddingHash?: string;
   createdAt: number;
   updatedAt: number;
+}
+
+/** Inline sketch. Coordinates use a fixed virtual width (SKETCH_W) so ink scales with the page. */
+export interface SketchBlockData {
+  id: string;
+  height: number; // virtual units (width is always SKETCH_W)
+  strokes: InkStroke[];
+  ocrText?: string;
+  createdAt: number;
 }
 
 export interface CitationEntry {

@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  BookOpenCheck,
   FilePlus,
   FolderOpen,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
+  Pin,
   Search,
   SlidersHorizontal,
   Sun,
@@ -14,7 +16,7 @@ import {
 import * as pdfjsLib from "pdfjs-dist";
 import {
   CitationEntry,
-  InkStroke,
+  DrawingTool,
   PaperTemplate,
   PaperTint,
   PdfAnnotationItem,
@@ -31,8 +33,26 @@ import {
   savePdfToVault,
 } from "./lib/storage";
 import { computeBacklinks, extractInlineTags } from "./lib/markdown";
-import { PaperCanvas } from "./components/PaperCanvas";
-import { MarkdownWorkspace } from "./components/MarkdownWorkspace";
+import { countNoteInkStrokes, migrateNoteToInlineSketches } from "./lib/paperStyles";
+import { runHandwritingOcr } from "./lib/aiClient";
+import {
+  getNativePencilInfo,
+  loadPencilSettings,
+  resolveGestureAction,
+  savePencilSettings,
+  subscribeNativePencilGestures,
+  TOOL_LABELS,
+  type CustomPencilGestureAction,
+  type NativePencilInfo,
+  type PencilPreferredAction,
+  type PencilSettings,
+} from "./lib/pencil";
+import { BearNoteEditor } from "./components/BearNoteEditor";
+import {
+  FloatingSqueezePalette,
+  type ActiveSketchController,
+} from "./components/PencilToolbelt";
+import { PencilSettingsModal } from "./components/PencilSettingsModal";
 import { NoteInspector } from "./components/NoteInspector";
 import { GraphView } from "./components/GraphView";
 import { PdfStudioView } from "./components/PdfStudioView";
@@ -49,7 +69,9 @@ export default function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>("notebook");
   const [activeNoteId, setActiveNoteId] = useState<string>("");
   const [activePdfId, setActivePdfId] = useState<string>("");
-  const [sheetLayout, setSheetLayout] = useState<"split" | "markdown" | "paper">("split");
+  const [citationSearchFocus, setCitationSearchFocus] = useState<string>("");
+  const [splitPdfOpen, setSplitPdfOpen] = useState<boolean>(false);
+
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
   );
@@ -63,10 +85,72 @@ export default function App() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isShareOpen, setIsShareOpen] = useState(false);
   const [isIpadModalOpen, setIsIpadModalOpen] = useState(false);
+  const [isPencilSettingsOpen, setIsPencilSettingsOpen] = useState(false);
+
   const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const [gestureHudMsg, setGestureHudMsg] = useState<string | null>(null);
   const isOnline = useOnlineStatus();
 
+  // Apple Pencil Drawing & Gesture State
+  const [tool, setTool] = useState<DrawingTool>("pen");
+  const [color, setColor] = useState<string>("#254EDB");
+  const [strokeWidth, setStrokeWidth] = useState<number>(3);
+  const [pencilSettings, setPencilSettings] = useState<PencilSettings>(() =>
+    loadPencilSettings()
+  );
+  const [palmRejection, setPalmRejection] = useState<boolean>(
+    () => loadPencilSettings().palmRejection
+  );
+  const [pencilDetected, setPencilDetected] = useState<boolean>(false);
+  const [nativePencilInfo, setNativePencilInfo] = useState<NativePencilInfo | null>(null);
+  const [activeSketch, setActiveSketch] = useState<ActiveSketchController | null>(null);
+  const [squeezePalette, setSqueezePalette] = useState<{
+    open: boolean;
+    x: number;
+    y: number;
+  }>({ open: false, x: 240, y: 180 });
+
+  const prevToolRef = useRef<DrawingTool>("pen");
+  const toolRef = useRef<DrawingTool>("pen");
+  toolRef.current = tool;
+  const activeSketchRef = useRef<ActiveSketchController | null>(null);
+  activeSketchRef.current = activeSketch;
+  const pencilSettingsRef = useRef<PencilSettings>(pencilSettings);
+  pencilSettingsRef.current = pencilSettings;
+
   const mdImportInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Debounced IndexedDB save queue so rapid typing or sketching never blocks main thread
+  const pendingSavesRef = useRef<Map<string, { timer: number; note: ResearchNote }>>(
+    new Map()
+  );
+
+  const scheduleSaveNote = useCallback((note: ResearchNote) => {
+    const existing = pendingSavesRef.current.get(note.id);
+    if (existing) {
+      window.clearTimeout(existing.timer);
+    }
+    const timer = window.setTimeout(() => {
+      pendingSavesRef.current.delete(note.id);
+      void saveNoteToVault(note);
+    }, 220);
+    pendingSavesRef.current.set(note.id, { timer, note });
+  }, []);
+
+  useEffect(() => {
+    const flushAll = () => {
+      for (const [id, entry] of pendingSavesRef.current.entries()) {
+        window.clearTimeout(entry.timer);
+        pendingSavesRef.current.delete(id);
+        void saveNoteToVault(entry.note);
+      }
+    };
+    window.addEventListener("pagehide", flushAll);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushAll();
+    });
+    return () => window.removeEventListener("pagehide", flushAll);
+  }, []);
 
   const notify = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -74,6 +158,148 @@ export default function App() {
       setToastMsg((curr) => (curr === msg ? null : curr));
     }, 3400);
   }, []);
+
+  const flashGestureHud = useCallback((label: string) => {
+    setGestureHudMsg(label);
+    setTimeout(() => {
+      setGestureHudMsg((curr) => (curr === label ? null : curr));
+    }, 1500);
+  }, []);
+
+  const selectToolWithHistory = useCallback((next: DrawingTool) => {
+    setTool((curr) => {
+      if (curr !== next) {
+        prevToolRef.current = curr;
+      }
+      return next;
+    });
+  }, []);
+
+  const handleChangePencilSettings = useCallback((next: PencilSettings) => {
+    setPencilSettings(next);
+    savePencilSettings(next);
+  }, []);
+
+  const handleTogglePalmRejection = useCallback(() => {
+    setPalmRejection((prev) => {
+      const next = !prev;
+      setPencilSettings((s) => {
+        const updated = { ...s, palmRejection: next };
+        savePencilSettings(updated);
+        return updated;
+      });
+      return next;
+    });
+  }, []);
+
+  const handleDetectedApplePencil = useCallback(() => {
+    setPencilDetected(true);
+    if (pencilSettingsRef.current.autoPalmRejectionOnPen) {
+      setPalmRejection(true);
+    }
+  }, []);
+
+  const executePencilAction = useCallback(
+    (
+      action: Exclude<CustomPencilGestureAction, "system">,
+      sourceLabel: string,
+      coords?: { x?: number; y?: number }
+    ) => {
+      if (action === "ignore") return;
+
+      if (action === "switchEraser") {
+        const cur = toolRef.current;
+        const target: DrawingTool =
+          cur === "eraser"
+            ? prevToolRef.current === "eraser"
+              ? "pen"
+              : prevToolRef.current
+            : "eraser";
+        selectToolWithHistory(target);
+        flashGestureHud(`${sourceLabel} → ${TOOL_LABELS[target]}`);
+        return;
+      }
+
+      if (action === "switchPrevious") {
+        const cur = toolRef.current;
+        const target: DrawingTool =
+          prevToolRef.current !== cur ? prevToolRef.current : cur === "pen" ? "eraser" : "pen";
+        selectToolWithHistory(target);
+        flashGestureHud(`${sourceLabel} → ${TOOL_LABELS[target]}`);
+        return;
+      }
+
+      if (action === "toggleLasso") {
+        const cur = toolRef.current;
+        const target: DrawingTool =
+          cur === "lasso"
+            ? prevToolRef.current === "lasso"
+              ? "pen"
+              : prevToolRef.current
+            : "lasso";
+        selectToolWithHistory(target);
+        flashGestureHud(`${sourceLabel} → ${TOOL_LABELS[target]}`);
+        return;
+      }
+
+      if (action === "undo") {
+        activeSketchRef.current?.undo();
+        flashGestureHud(`${sourceLabel} → Undo`);
+        return;
+      }
+
+      if (action === "showPalette") {
+        const cx = coords?.x ?? (typeof window !== "undefined" ? window.innerWidth / 2 : 320);
+        const cy = coords?.y ?? (typeof window !== "undefined" ? window.innerHeight / 2 : 240);
+        setSqueezePalette((p) => ({ open: !p.open, x: cx, y: cy }));
+      }
+    },
+    [flashGestureHud, selectToolWithHistory]
+  );
+
+  // Subscribe to Native Apple Pencil UIPencilInteraction (Double-Tap & Pencil Pro Squeeze)
+  useEffect(() => {
+    void getNativePencilInfo().then((info) => {
+      if (info) {
+        setNativePencilInfo(info);
+        if (info.prefersPencilOnlyDrawing) {
+          setPalmRejection(true);
+        }
+      }
+    });
+
+    let unsub: (() => void) | undefined;
+    void subscribeNativePencilGestures({
+      onTap: (payload) => {
+        const resolved = resolveGestureAction(
+          pencilSettingsRef.current.doubleTapAction,
+          payload.preferredAction as PencilPreferredAction,
+          "switchEraser"
+        );
+        executePencilAction(resolved, "Pencil Double-Tap", {
+          x: payload.x,
+          y: payload.y,
+        });
+      },
+      onSqueeze: (payload) => {
+        const resolved = resolveGestureAction(
+          pencilSettingsRef.current.squeezeAction,
+          payload.preferredAction as PencilPreferredAction,
+          "showPalette"
+        );
+        executePencilAction(resolved, "Pencil Squeeze", {
+          x: payload.x,
+          y: payload.y,
+        });
+      },
+    }).then((cleanup) => {
+      unsub = cleanup;
+    });
+
+    return () => {
+      unsub?.();
+    };
+  }, [executePencilAction]);
 
   // Sync Tailwind .dark class on root element
   useEffect(() => {
@@ -127,9 +353,15 @@ export default function App() {
     return Array.from(set);
   }, [notes]);
 
-  const filteredNotes = useMemo(() => {
-    if (folderFilter === "All") return notes;
-    return notes.filter((n) => n.folder === folderFilter);
+  const sortedFilteredNotes = useMemo(() => {
+    const list =
+      folderFilter === "All"
+        ? [...notes]
+        : notes.filter((n) => n.folder === folderFilter);
+    return list.sort((a, b) => {
+      if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt - a.updatedAt;
+    });
   }, [notes, folderFilter]);
 
   const backlinks = useMemo(() => {
@@ -137,25 +369,33 @@ export default function App() {
     return computeBacklinks(activeNote, notes);
   }, [activeNote, notes]);
 
-  const updateNote = useCallback((noteId: string, patch: Partial<ResearchNote>) => {
-    setNotes((prev) =>
-      prev.map((n) => {
-        if (n.id !== noteId) return n;
-        const nextContent = patch.content !== undefined ? patch.content : n.content;
-        const next: ResearchNote = {
-          ...n,
-          ...patch,
-          tags:
-            patch.content !== undefined
-              ? Array.from(new Set([...n.tags, ...extractInlineTags(nextContent)]))
-              : patch.tags ?? n.tags,
-          updatedAt: Date.now(),
-        };
-        void saveNoteToVault(next);
-        return next;
-      })
-    );
-  }, []);
+  const updateNote = useCallback(
+    (noteId: string, patch: Partial<ResearchNote>) => {
+      setNotes((prev) =>
+        prev.map((n) => {
+          if (n.id !== noteId) return n;
+          let nextTags = patch.tags ?? n.tags;
+          if (patch.content !== undefined && patch.tags === undefined) {
+            // Sync newly typed inline #tags while preserving explicitly assigned tags
+            const prevInline = new Set(extractInlineTags(n.content));
+            const nextInline = extractInlineTags(patch.content);
+            const manualTags = n.tags.filter((t) => !prevInline.has(t));
+            nextTags = Array.from(new Set([...manualTags, ...nextInline]));
+          }
+
+          const next: ResearchNote = {
+            ...n,
+            ...patch,
+            tags: nextTags,
+            updatedAt: Date.now(),
+          };
+          scheduleSaveNote(next);
+          return next;
+        })
+      );
+    },
+    [scheduleSaveNote]
+  );
 
   const createNote = useCallback(
     (title?: string, initialContent = "", folder = "Lab Notes") => {
@@ -165,12 +405,13 @@ export default function App() {
         title: title?.trim() || `Research Note ${notes.length + 1}`,
         folder,
         content: initialContent,
-        tags: [],
+        tags: extractInlineTags(initialContent),
         paperTemplate: "grid",
         paperTint: isDark ? "midnight" : "cream",
         paperSpacing: "medium",
         showMarginLine: true,
         strokes: [],
+        sketches: {},
         ocrText: "",
         ocrKeywords: [],
         ocrEquations: [],
@@ -218,33 +459,51 @@ export default function App() {
     [notes, createNote, notify]
   );
 
-  const handleRunOcr = async (imageBase64: string) => {
-    if (!activeNote) return;
+  const handleRunOcrImage = async (imageBase64: string) => {
+    if (!activeNote) return null;
     setIsOcrRunning(true);
     try {
-      const resp = await fetch("/api/ocr", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          imageBase64,
-          mimeType: "image/png",
-          noteTitle: activeNote.title,
-        }),
+      const data = await runHandwritingOcr({
+        imageBase64,
+        mimeType: "image/png",
+        noteTitle: activeNote.title,
       });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || "OCR request failed.");
-      }
+
+      const mergedKeywords = Array.from(
+        new Set([
+          ...activeNote.ocrKeywords,
+          ...(Array.isArray(data.keywords) ? data.keywords : []),
+        ])
+      ).slice(0, 16);
+      const mergedEquations = Array.from(
+        new Set([
+          ...activeNote.ocrEquations,
+          ...(Array.isArray(data.equations) ? data.equations : []),
+        ])
+      );
 
       updateNote(activeNote.id, {
-        ocrText: data.transcript || "",
-        ocrKeywords: Array.isArray(data.keywords) ? data.keywords : [],
-        ocrEquations: Array.isArray(data.equations) ? data.equations : [],
+        ocrText: [activeNote.ocrText, data.transcript || ""]
+          .filter(Boolean)
+          .filter((v, idx, arr) => arr.indexOf(v) === idx)
+          .join("\n\n"),
+        ocrKeywords: mergedKeywords,
+        ocrEquations: mergedEquations,
         ocrUpdatedAt: Date.now(),
       });
-      notify("Handwriting OCR indexed and searchable.");
+      notify(
+        data.transcript?.trim()
+          ? "Transcribed handwriting & math into LaTeX Markdown."
+          : "Sketch indexed (no handwritten text detected)."
+      );
+      return {
+        transcript: data.transcript || "",
+        keywords: mergedKeywords,
+        equations: mergedEquations,
+      };
     } catch (err: unknown) {
       notify(err instanceof Error ? err.message : "OCR failed.");
+      return null;
     } finally {
       setIsOcrRunning(false);
     }
@@ -266,22 +525,40 @@ export default function App() {
   const handleImportMarkdownFile = async (file: File) => {
     const raw = await file.text();
     const baseName = file.name.replace(/\.md$/i, "");
-    // Strip optional YAML frontmatter cleanly
     const stripped = raw.replace(/^---\n[\s\S]*?\n---\n*/, "").trim();
     createNote(baseName, stripped, "Imported");
     notify(`Imported "${file.name}" into local vault.`);
+  };
+
+  const handleImportVaultBackup = (payload: {
+    notes: ResearchNote[];
+    citations: CitationEntry[];
+  }) => {
+    const migratedNotes = payload.notes.map((n) => migrateNoteToInlineSketches(n).note);
+    setNotes(migratedNotes);
+    for (const n of migratedNotes) void saveNoteToVault(n);
+    if (payload.citations.length > 0) {
+      setCitations(payload.citations);
+      for (const c of payload.citations) void saveCitationToVault(c);
+    }
+    if (migratedNotes.length > 0) {
+      setActiveNoteId(migratedNotes[0].id);
+    }
   };
 
   const handleUploadPdf = async (file: File) => {
     try {
       const buffer = await file.arrayBuffer();
       const copy = buffer.slice(0);
-      const doc = await pdfjsLib.getDocument({ data: copy }).promise;
+      const loadingTask = pdfjsLib.getDocument({ data: copy });
+      const doc = await loadingTask.promise;
+      const numPages = doc.numPages;
+      await loadingTask.destroy();
       const record: PdfDocumentRecord = {
         id: `pdf-${Date.now()}`,
         title: file.name.replace(/\.pdf$/i, ""),
         fileName: file.name,
-        pageCount: doc.numPages,
+        pageCount: numPages,
         data: buffer,
         annotations: [],
         updatedAt: Date.now(),
@@ -289,7 +566,7 @@ export default function App() {
       setPdfs((prev) => [record, ...prev]);
       setActivePdfId(record.id);
       await savePdfToVault(record);
-      notify(`Loaded "${file.name}" (${doc.numPages} pages).`);
+      notify(`Loaded "${file.name}" (${numPages} pages).`);
     } catch (err) {
       console.error("PDF load error:", err);
       notify("Could not read PDF file.");
@@ -310,6 +587,17 @@ export default function App() {
     );
   };
 
+  const handleLinkPdfCitation = (pdfId: string, citationId: string | undefined) => {
+    setPdfs((prev) =>
+      prev.map((p) => {
+        if (p.id !== pdfId) return p;
+        const updated = { ...p, citationId, updatedAt: Date.now() };
+        void savePdfToVault(updated);
+        return updated;
+      })
+    );
+  };
+
   const handleExtractPdfToNote = (pdf: PdfDocumentRecord) => {
     const matchedCitation = citations.find((c) => c.id === pdf.citationId);
     const citeHeader = matchedCitation ? `Source: [@${matchedCitation.citeKey}]\n\n` : "";
@@ -323,8 +611,22 @@ export default function App() {
     }`;
 
     createNote(`Notes — ${pdf.title}`, body, "Literature");
-    notify(`Extracted ${pdf.annotations.length} PDF annotations into a new note.`);
+    notify(`Extracted ${pdf.annotations.length} PDF annotations into a Bear note.`);
   };
+
+  const handleSendPdfExcerptToActiveNote = useCallback(
+    (quote: string, page: number, citeKey?: string) => {
+      if (!activeNote) return;
+      const citeSuffix = citeKey ? ` [@${citeKey}, p. ${page}]` : ` *(p. ${page})*`;
+      const block = `> ${quote.trim()}${citeSuffix}`;
+      const base = activeNote.content.trimEnd();
+      updateNote(activeNote.id, {
+        content: base ? `${base}\n\n${block}` : block,
+      });
+      notify(`Inserted p. ${page} quote into "${activeNote.title}".`);
+    },
+    [activeNote, notify, updateNote]
+  );
 
   const handleSaveEmbeddings = (
     updates: Array<{ id: string; embedding: number[]; hash: string }>
@@ -342,10 +644,9 @@ export default function App() {
   };
 
   return (
-    <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117] text-[#111827] dark:text-[#F1F5F9] pb-[env(safe-area-inset-bottom)]">
-      {/* Top Bar Contract: Zone 1 (Brand) — Zone 2 (4 Nav Links) — Zone 3 (1 Primary Action) */}
-      <header className="h-14 shrink-0 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
-        {/* Zone 1: Single text element wordmark */}
+    <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117] text-[#111827] dark:text-[#F1F5F9] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      {/* Top Navigation Bar */}
+      <header className="h-13 shrink-0 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
         <button
           type="button"
           onClick={() => setActiveView("notebook")}
@@ -354,8 +655,7 @@ export default function App() {
           SmartNote
         </button>
 
-        {/* Zone 2: Clean single-line navigation links */}
-        <nav className="flex items-center gap-6 overflow-x-auto">
+        <nav className="flex items-center gap-5 sm:gap-6 overflow-x-auto no-scrollbar">
           {(
             [
               { id: "notebook", label: "Notebook" },
@@ -379,15 +679,14 @@ export default function App() {
           ))}
         </nav>
 
-        {/* Zone 3: Single primary action */}
         <div className="shrink-0">
           <button
             type="button"
             onClick={() => setIsShareOpen(true)}
             disabled={!activeNote}
-            className="px-4 py-2 rounded-lg bg-[#254EDB] text-white text-xs font-medium hover:bg-[#1E40AF] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
+            className="px-3.5 py-1.5 rounded-lg bg-[#254EDB] text-white text-xs font-medium hover:bg-[#1E40AF] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0"
           >
-            Export PDF
+            Share / PDF
           </button>
         </div>
       </header>
@@ -399,7 +698,7 @@ export default function App() {
         </div>
       ) : activeView === "notebook" ? (
         <div className="relative flex-1 flex overflow-hidden">
-          {/* Backdrop for iPad / tablet sidebar slide-over */}
+          {/* Backdrop for iPad slide-over sidebar */}
           {sidebarOpen && (
             <div
               onClick={() => setSidebarOpen(false)}
@@ -409,8 +708,7 @@ export default function App() {
 
           {/* Left Vault Sidebar */}
           {sidebarOpen && (
-            <aside className="fixed inset-y-0 left-0 z-40 w-72 shadow-2xl lg:static lg:w-64 lg:shadow-none shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex flex-col">
-              {/* Quick Search & Actions */}
+            <aside className="fixed inset-y-0 left-0 z-40 w-72 shadow-2xl lg:static lg:w-64 lg:shadow-none shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex flex-col pt-[env(safe-area-inset-top)] lg:pt-0">
               <div className="p-3 space-y-2 border-b border-[#E2E6EC] dark:border-[#242B38]">
                 <button
                   type="button"
@@ -419,7 +717,7 @@ export default function App() {
                 >
                   <span className="flex items-center gap-2 truncate">
                     <Search className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Search &amp; Semantic OCR</span>
+                    <span className="truncate">Search Notes &amp; Ink</span>
                   </span>
                   <span className="font-mono text-[10px] text-slate-400">⌘K</span>
                 </button>
@@ -448,14 +746,14 @@ export default function App() {
                     className="hidden"
                     onChange={(e) => {
                       const f = e.target.files?.[0];
-                      if (f) handleImportMarkdownFile(f);
+                      if (f) void handleImportMarkdownFile(f);
                       e.target.value = "";
                     }}
                   />
                 </div>
               </div>
 
-              {/* Folder Filter */}
+              {/* Folder Filter & Theme */}
               <div className="px-3 py-2 border-b border-[#E2E6EC] dark:border-[#242B38] flex items-center gap-2">
                 <FolderOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                 <select
@@ -483,8 +781,9 @@ export default function App() {
 
               {/* Vault Note List */}
               <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                {filteredNotes.map((n) => {
+                {sortedFilteredNotes.map((n) => {
                   const isActive = n.id === activeNote?.id;
+                  const strokeTotal = countNoteInkStrokes(n);
                   return (
                     <div
                       key={n.id}
@@ -499,10 +798,15 @@ export default function App() {
                       }}
                     >
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold truncate">{n.title}</div>
+                        <div className="text-xs font-semibold truncate flex items-center gap-1">
+                          {n.pinned && (
+                            <Pin className="w-3 h-3 text-amber-500 shrink-0 fill-amber-500" />
+                          )}
+                          <span className="truncate">{n.title}</span>
+                        </div>
                         <div className="text-[11px] text-slate-400 mt-0.5 truncate">
                           {n.folder} · {n.paperTemplate}
-                          {n.strokes.length > 0 ? " · ink" : ""}
+                          {strokeTotal > 0 ? " · sketch" : ""}
                         </div>
                       </div>
 
@@ -524,24 +828,24 @@ export default function App() {
                 })}
               </div>
 
-              {/* Open on iPad / Install App Trigger */}
+              {/* Install on iPad Guide Trigger */}
               <div className="p-3 border-t border-[#E2E6EC] dark:border-[#242B38]">
                 <PWAInstallTrigger onOpenGuide={() => setIsIpadModalOpen(true)} />
               </div>
             </aside>
           )}
 
-          {/* Main Note Workspace */}
+          {/* Main Unified Bear Note + Optional Side-by-Side PDF Reference Reader */}
           {activeNote ? (
             <div className="flex-1 flex flex-col overflow-hidden">
-              {/* Workspace Sub-Toolbar */}
-              <div className="px-4 py-2 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2 min-w-0 flex-1">
+              {/* Sub-Toolbar: Sidebar Toggle, Paper Quick Selectors, Split PDF Companion & Inspector */}
+              <div className="px-3 sm:px-4 py-1.5 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38] flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
                     onClick={() => setSidebarOpen((s) => !s)}
                     title={sidebarOpen ? "Hide Vault Sidebar" : "Show Vault Sidebar"}
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                    className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
                   >
                     {sidebarOpen ? (
                       <PanelLeftClose className="w-4 h-4" />
@@ -550,19 +854,15 @@ export default function App() {
                     )}
                   </button>
 
-                  <input
-                    type="text"
-                    value={activeNote.title}
-                    onChange={(e) =>
-                      updateNote(activeNote.id, { title: e.target.value })
-                    }
-                    className="text-base font-display font-semibold bg-transparent text-slate-900 dark:text-white outline-none min-w-[160px] flex-1 truncate"
-                    placeholder="Untitled Research Note"
-                  />
+                  <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate hidden sm:inline">
+                    {activeNote.folder} /{" "}
+                    <strong className="text-slate-800 dark:text-slate-100 font-semibold">
+                      {activeNote.title || "Untitled"}
+                    </strong>
+                  </span>
                 </div>
 
-                {/* Quick Paper Template Selector + Layout Mode */}
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
                   <select
                     aria-label="Paper Template"
                     value={activeNote.paperTemplate}
@@ -571,7 +871,7 @@ export default function App() {
                         paperTemplate: e.target.value as PaperTemplate,
                       })
                     }
-                    className="h-9 px-2.5 rounded-lg text-xs border border-[#E2E6EC] dark:border-[#2C3444] bg-white dark:bg-[#161B24] text-slate-700 dark:text-slate-200 xl:hidden"
+                    className="h-8 px-2 rounded-lg text-xs border border-[#E2E6EC] dark:border-[#2C3444] bg-white dark:bg-[#161B24] text-slate-700 dark:text-slate-200 xl:hidden"
                   >
                     <option value="grid">Grid Paper</option>
                     <option value="dotted">Dotted Paper</option>
@@ -588,7 +888,7 @@ export default function App() {
                         paperTint: e.target.value as PaperTint,
                       })
                     }
-                    className="h-9 px-2.5 rounded-lg text-xs border border-[#E2E6EC] dark:border-[#2C3444] bg-white dark:bg-[#161B24] text-slate-700 dark:text-slate-200 xl:hidden"
+                    className="h-8 px-2 rounded-lg text-xs border border-[#E2E6EC] dark:border-[#2C3444] bg-white dark:bg-[#161B24] text-slate-700 dark:text-slate-200 xl:hidden"
                   >
                     <option value="cream">Cream</option>
                     <option value="white">White</option>
@@ -596,79 +896,85 @@ export default function App() {
                     <option value="midnight">Midnight</option>
                   </select>
 
-                  <div className="flex items-center p-0.5 rounded-lg bg-slate-100 dark:bg-[#1E2532]">
-                    {(
-                      [
-                        { id: "split", label: "Split Sheet" },
-                        { id: "markdown", label: "Markdown" },
-                        { id: "paper", label: "Paper Canvas" },
-                      ] as const
-                    ).map((m) => (
-                      <button
-                        key={m.id}
-                        type="button"
-                        onClick={() => setSheetLayout(m.id)}
-                        className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                          sheetLayout === m.id
-                            ? "bg-white dark:bg-[#2A3344] text-slate-900 dark:text-white shadow-xs"
-                            : "text-slate-600 dark:text-slate-400"
-                        }`}
-                      >
-                        {m.label}
-                      </button>
-                    ))}
-                  </div>
+                  {/* Researcher iPad Companion: Side-by-Side PDF Paper Reader */}
+                  <button
+                    type="button"
+                    onClick={() => setSplitPdfOpen((v) => !v)}
+                    title="Open Research PDF side-by-side next to your Bear note (1-tap send quotes)"
+                    className={`min-h-[34px] px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border transition-colors ${
+                      splitPdfOpen
+                        ? "bg-blue-50 dark:bg-blue-950/40 border-[#254EDB] text-[#254EDB] dark:text-[#60A5FA]"
+                        : "border-[#E2E6EC] dark:border-[#2C3444] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    <BookOpenCheck className="w-3.5 h-3.5" />
+                    <span>Split PDF</span>
+                  </button>
 
                   <button
                     type="button"
                     onClick={() => setInspectorOpen(true)}
-                    title="Paper Settings, OCR & Backlinks"
-                    className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#E2E6EC] dark:border-[#2C3444] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden"
+                    title="Paper Layout, Tags, OCR & Backlinks"
+                    className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#E2E6EC] dark:border-[#2C3444] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden"
                   >
                     <SlidersHorizontal className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
-              {/* Editor + Paper Canvas + Inspector */}
               <div className="flex-1 flex overflow-hidden">
-                <div className="flex-1 grid grid-cols-1 lg:grid-cols-2 overflow-hidden">
-                  {sheetLayout !== "paper" && (
-                    <div
-                      className={`h-full overflow-hidden ${
-                        sheetLayout === "markdown" ? "lg:col-span-2" : ""
-                      }`}
-                    >
-                      <MarkdownWorkspace
-                        note={activeNote}
-                        allNotes={notes}
-                        citations={citations}
-                        onChangeContent={(content) =>
-                          updateNote(activeNote.id, { content })
-                        }
-                        onNavigateNoteByTitle={handleNavigateNoteByTitle}
-                        onOpenCitation={() => setActiveView("citations")}
-                      />
-                    </div>
-                  )}
+                <div
+                  className={`flex-1 grid overflow-hidden ${
+                    splitPdfOpen ? "grid-cols-1 lg:grid-cols-2" : "grid-cols-1"
+                  }`}
+                >
+                  {/* Bear-Style Unified Paper Sheet (Markdown + Inline Apple Pencil Sketches) */}
+                  <div className="h-full overflow-hidden">
+                    <BearNoteEditor
+                      note={activeNote}
+                      allNotes={notes}
+                      citations={citations}
+                      tool={tool}
+                      color={color}
+                      strokeWidth={strokeWidth}
+                      palmRejection={palmRejection}
+                      pencilDetected={pencilDetected}
+                      pencilSettings={pencilSettings}
+                      isOcrRunning={isOcrRunning}
+                      activeSketch={activeSketch}
+                      onActivateSketch={setActiveSketch}
+                      onSelectTool={selectToolWithHistory}
+                      onSelectColor={setColor}
+                      onSelectWidth={setStrokeWidth}
+                      onTogglePalmRejection={handleTogglePalmRejection}
+                      onDetectedApplePencil={handleDetectedApplePencil}
+                      onOpenPencilSettings={() => setIsPencilSettingsOpen(true)}
+                      onUpdateNote={(patch) => updateNote(activeNote.id, patch)}
+                      onNavigateNoteByTitle={handleNavigateNoteByTitle}
+                      onOpenCitation={(citeKey) => {
+                        setCitationSearchFocus(citeKey);
+                        setActiveView("citations");
+                      }}
+                      onRunOcrImage={handleRunOcrImage}
+                      onGestureNotice={flashGestureHud}
+                    />
+                  </div>
 
-                  {sheetLayout !== "markdown" && (
-                    <div
-                      className={`h-full overflow-hidden ${
-                        sheetLayout === "paper" ? "lg:col-span-2" : ""
-                      }`}
-                    >
-                      <PaperCanvas
-                        strokes={activeNote.strokes}
-                        paperTemplate={activeNote.paperTemplate}
-                        paperTint={activeNote.paperTint}
-                        paperSpacing={activeNote.paperSpacing}
-                        showMarginLine={activeNote.showMarginLine}
-                        onChangeStrokes={(strokes: InkStroke[]) =>
-                          updateNote(activeNote.id, { strokes })
-                        }
-                        onRunOcr={handleRunOcr}
-                        isOcrRunning={isOcrRunning}
+                  {/* Optional iPad Split-View PDF Companion */}
+                  {splitPdfOpen && (
+                    <div className="h-full overflow-hidden border-t lg:border-t-0 lg:border-l border-[#E2E6EC] dark:border-[#242B38]">
+                      <PdfStudioView
+                        pdfs={pdfs}
+                        activePdfId={activePdfId}
+                        citations={citations}
+                        compact
+                        onSelectPdf={setActivePdfId}
+                        onUploadPdf={handleUploadPdf}
+                        onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+                        onLinkPdfCitation={handleLinkPdfCitation}
+                        onExtractToNote={handleExtractPdfToNote}
+                        onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+                        onCloseCompact={() => setSplitPdfOpen(false)}
                       />
                     </div>
                   )}
@@ -688,12 +994,18 @@ export default function App() {
                     setInspectorOpen(false);
                   }}
                   onInsertOcrIntoMarkdown={() => {
-                    if (!activeNote.ocrText) return;
-                    const addition = `\n\n### Handwritten Notes (OCR)\n${activeNote.ocrText}`;
+                    const skOcr = Object.values(activeNote.sketches ?? {})
+                      .map((s) => s.ocrText?.trim() ?? "")
+                      .filter(Boolean);
+                    const combined = [activeNote.ocrText?.trim(), ...skOcr]
+                      .filter(Boolean)
+                      .join("\n\n");
+                    if (!combined) return;
+                    const addition = `\n\n### Handwritten Notes (OCR)\n${combined}`;
                     updateNote(activeNote.id, {
                       content: `${activeNote.content}${addition}`,
                     });
-                    notify("Appended OCR transcript to Markdown note.");
+                    notify("Appended OCR transcript to Bear note.");
                   }}
                   onLinkMention={handleLinkUnlinkedMention}
                   isDrawerOpen={inspectorOpen}
@@ -718,14 +1030,18 @@ export default function App() {
         <PdfStudioView
           pdfs={pdfs}
           activePdfId={activePdfId}
+          citations={citations}
           onSelectPdf={setActivePdfId}
           onUploadPdf={handleUploadPdf}
           onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+          onLinkPdfCitation={handleLinkPdfCitation}
           onExtractToNote={handleExtractPdfToNote}
+          onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
         />
       ) : (
         <CitationsView
           citations={citations}
+          initialSearch={citationSearchFocus}
           onAddCitation={(entry) => {
             setCitations((prev) => [entry, ...prev]);
             void saveCitationToVault(entry);
@@ -745,6 +1061,22 @@ export default function App() {
           }}
         />
       )}
+
+      {/* Apple Pencil Pro Squeeze / Contextual Floating Palette */}
+      <FloatingSqueezePalette
+        open={squeezePalette.open}
+        x={squeezePalette.x}
+        y={squeezePalette.y}
+        tool={tool}
+        color={color}
+        canUndo={Boolean(activeSketch?.canUndo)}
+        canRedo={Boolean(activeSketch?.canRedo)}
+        onSelectTool={selectToolWithHistory}
+        onSelectColor={setColor}
+        onUndo={() => activeSketch?.undo()}
+        onRedo={() => activeSketch?.redo()}
+        onClose={() => setSqueezePalette((p) => ({ ...p, open: false }))}
+      />
 
       {/* Modals */}
       <SemanticSearchModal
@@ -771,13 +1103,49 @@ export default function App() {
         onClose={() => setIsIpadModalOpen(false)}
       />
 
-      {!isOnline && (
-        <div className="fixed bottom-5 left-5 z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">
-          Offline Mode — Local notes, ink &amp; PDFs remain available
+      <PencilSettingsModal
+        isOpen={isPencilSettingsOpen}
+        settings={pencilSettings}
+        nativeInfo={nativePencilInfo}
+        notes={notes}
+        citations={citations}
+        onChangeSettings={handleChangePencilSettings}
+        onImportVaultBackup={handleImportVaultBackup}
+        onSimulateTap={() => {
+          window.dispatchEvent(
+            new CustomEvent("smartnote:pencilTap", {
+              detail: { preferredAction: "switchEraser" },
+            })
+          );
+        }}
+        onSimulateSqueeze={() => {
+          window.dispatchEvent(
+            new CustomEvent("smartnote:pencilSqueeze", {
+              detail: {
+                preferredAction: "showContextualPalette",
+                x: window.innerWidth / 2,
+                y: window.innerHeight / 2,
+              },
+            })
+          );
+        }}
+        onClose={() => setIsPencilSettingsOpen(false)}
+        onNotify={notify}
+      />
+
+      {/* Apple Pencil Gesture HUD Pill */}
+      {gestureHudMsg && (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-1.5 rounded-full bg-slate-900/90 dark:bg-white/95 text-white dark:text-slate-900 text-xs font-semibold shadow-xl backdrop-blur-md pointer-events-none">
+          {gestureHudMsg}
         </div>
       )}
 
-      {/* Non-intrusive User Action Toast */}
+      {!isOnline && (
+        <div className="fixed bottom-5 left-5 z-50 px-3.5 py-2 rounded-xl bg-amber-600 text-white text-xs font-medium shadow-lg">
+          Offline Mode — Local Bear notes, inline sketches &amp; PDFs active
+        </div>
+      )}
+
       {toastMsg && (
         <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 text-xs font-medium shadow-lg">
           {toastMsg}

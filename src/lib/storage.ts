@@ -1,5 +1,6 @@
 import { CitationEntry, PdfDocumentRecord, ResearchNote } from "../types/vault";
 import { createSampleResearchPdf, SEED_CITATIONS, SEED_NOTES } from "./seedData";
+import { migrateNoteToInlineSketches } from "./paperStyles";
 
 const DB_NAME = "smartnote_local_vault_v1";
 const DB_VERSION = 1;
@@ -93,13 +94,25 @@ export async function loadLocalVault(): Promise<LoadedVault> {
     await txPut(db, STORE_META, { key: "seeded", value: true });
   }
 
-  const [notes, citations, pdfs] = await Promise.all([
+  const [rawNotes, citations, pdfs] = await Promise.all([
     txGetAll<ResearchNote>(db, STORE_NOTES),
     txGetAll<CitationEntry>(db, STORE_CITATIONS),
     txGetAll<PdfDocumentRecord>(db, STORE_PDFS),
   ]);
 
-  notes.sort((a, b) => b.updatedAt - a.updatedAt);
+  const notes: ResearchNote[] = [];
+  for (const n of rawNotes) {
+    const { note: migratedNote, migrated } = migrateNoteToInlineSketches(n);
+    notes.push(migratedNote);
+    if (migrated) {
+      await txPut(db, STORE_NOTES, migratedNote);
+    }
+  }
+
+  notes.sort((a, b) => {
+    if (!!a.pinned !== !!b.pinned) return a.pinned ? -1 : 1;
+    return b.updatedAt - a.updatedAt;
+  });
   citations.sort((a, b) => b.createdAt - a.createdAt);
   pdfs.sort((a, b) => b.updatedAt - a.updatedAt);
 

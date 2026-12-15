@@ -1,0 +1,29 @@
+{
+  "name": "smartnote-pencil",
+  "version": "1.0.0",
+  "description": "Native Apple Pencil bridge for SmartNote: double-tap & squeeze (UIPencilInteraction), pencil preferences, low-latency WKWebView tuning.",
+  "private": true,
+  "license": "MIT",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "ios/",
+    "Package.swift"
+  ],
+  "keywords": [
+    "capacitor",
+    "plugin",
+    "native",
+    "apple-pencil"
+  ],
+  "capacitor": {
+    "ios": {
+      "src": "ios"
+    }
+  },
+  "peerDependencies": {
+    "@capacitor/core": ">=7.0.0"
+  }
+}

@@ -1,8 +1,9 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Check,
   Copy,
   Download,
+  ExternalLink,
   Loader2,
   Plus,
   Sparkles,
@@ -11,9 +12,12 @@ import {
 } from "lucide-react";
 import { CitationEntry } from "../types/vault";
 import { formatCitation, parseBibtexEntries } from "../lib/markdown";
+import { parseSmartCitation } from "../lib/aiClient";
+import { exportOrShareFile } from "../lib/fileExport";
 
 interface CitationsViewProps {
   citations: CitationEntry[];
+  initialSearch?: string;
   onAddCitation: (entry: CitationEntry) => void;
   onDeleteCitation: (id: string) => void;
   onInsertCiteIntoActiveNote: (citeKey: string) => void;
@@ -21,11 +25,15 @@ interface CitationsViewProps {
 
 export const CitationsView: React.FC<CitationsViewProps> = ({
   citations,
+  initialSearch = "",
   onAddCitation,
   onDeleteCitation,
   onInsertCiteIntoActiveNote,
 }) => {
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = useState(initialSearch);
+  useEffect(() => {
+    if (initialSearch) setSearch(initialSearch);
+  }, [initialSearch]);
   const [style, setStyle] = useState<"apa" | "ieee" | "chicago" | "bibtex">("apa");
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [rawSmartInput, setRawSmartInput] = useState("");
@@ -75,27 +83,10 @@ export const CitationsView: React.FC<CitationsViewProps> = ({
         }
       }
 
-      const resp = await fetch("/api/citation-parse", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rawInput: rawSmartInput }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.error || "Failed to parse citation");
-      }
-
+      const parsed = await parseSmartCitation(rawSmartInput);
       onAddCitation({
+        ...parsed,
         id: `cit-${Date.now()}`,
-        citeKey: data.citeKey || `ref${new Date().getFullYear()}`,
-        title: data.title || "Untitled Reference",
-        authors: Array.isArray(data.authors) ? data.authors : ["Unknown"],
-        year: Number(data.year) || new Date().getFullYear(),
-        venue: data.venue || "Preprint",
-        doi: data.doi || undefined,
-        url: data.url || undefined,
-        abstract: data.abstract || undefined,
-        tags: Array.isArray(data.tags) ? data.tags : [],
         createdAt: Date.now(),
       });
       setRawSmartInput("");
@@ -118,15 +109,14 @@ export const CitationsView: React.FC<CitationsViewProps> = ({
     }
   };
 
-  const handleExportBibtex = () => {
+  const handleExportBibtex = async () => {
     const bib = citations.map((c) => formatCitation(c, "bibtex")).join("\n\n");
-    const blob = new Blob([bib], { type: "application/x-bibtex;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "smartnote-references.bib";
-    a.click();
-    URL.revokeObjectURL(url);
+    await exportOrShareFile({
+      fileName: "smartnote-references.bib",
+      mimeType: "application/x-bibtex;charset=utf-8",
+      data: bib,
+      title: "SmartNote BibTeX Library",
+    });
   };
 
   return (
@@ -187,7 +177,7 @@ export const CitationsView: React.FC<CitationsViewProps> = ({
               rows={2}
               value={rawSmartInput}
               onChange={(e) => setRawSmartInput(e.target.value)}
-              placeholder='e.g. Vaswani et al. (2017). Attention Is All You Need. NeurIPS.  OR  @article{...}'
+              placeholder='Paste arXiv ID (2305.14314), DOI (10.1038/...), @article{...} BibTeX, or plain reference...'
               className="flex-1 px-3 py-2 rounded-lg text-xs font-mono bg-[#F6F7F9] dark:bg-[#161B24] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 outline-none focus:border-[#254EDB]"
             />
             <button
@@ -260,6 +250,18 @@ export const CitationsView: React.FC<CitationsViewProps> = ({
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    {(entry.url || entry.doi) && (
+                      <a
+                        href={entry.url || `https://doi.org/${entry.doi}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open Paper Source"
+                        className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#254EDB] flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Paper</span>
+                      </a>
+                    )}
                     <button
                       type="button"
                       onClick={() => onInsertCiteIntoActiveNote(entry.citeKey)}

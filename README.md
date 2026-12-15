@@ -1,30 +1,22 @@
 # SmartNote
 
-**SmartNote** is a local-first tactile research notebook and knowledge studio built for iPad (Apple Pencil & touch) and desktop workflows. It pairs customizable digital paper and handwriting OCR with Obsidian-style Markdown, LaTeX math rendering, bi-directional linking, a force-directed knowledge graph, PDF annotation, citation management, and semantic search.
+**SmartNote** is a local-first tactile research notebook and native iPadOS knowledge studio built for Apple Pencil and academic workflows. Inspired by **Bear**, Markdown prose, LaTeX math, and expandable inline Apple Pencil sketch canvases coexist sequentially on the same customizable paper sheet—never floating or colliding one on top of the other.
 
-## Features
+## Key Highlights
 
-- **Customizable Paper Canvas (iPad & Apple Pencil Ready)**
-  - Paper layouts: **Grid**, **Dotted**, **Lined** (with optional margin rule), **Cornell Notes**, and **Blank**.
-  - Surface tints (**Cream**, **White**, **Slate**, **Dark**) and adjustable grid/rule spacing (**Compact**, **Medium**, **Wide**).
-  - Pressure-sensitive fountain pen, technical fineliner, highlighter, stroke eraser, undo/redo, and **Pencil Only (Palm Rejection)** mode so fingers scroll while Apple Pencil writes.
-- **Handwriting OCR & Indexing**
-  - Converts handwritten notes, sketches, and equations on the paper canvas into searchable Markdown transcripts and indexed keywords/equations via `/api/ocr` (`gemini-4-hydrogen`).
-- **Local-First Obsidian Markdown & LaTeX Math**
-  - Stored locally in browser `IndexedDB` with `.md` import and Obsidian-compatible `.md` export (YAML frontmatter, `[[wiki-links]]`, `[@citations]`, and OCR transcripts).
-  - Instant `[[Wiki-Link]]` and `[@Citation]` autocomplete, automatic **Linked References (Backlinks)** and **Unlinked Mentions** detection.
-  - Inline (`$...$`) and block (`$$...$$`) LaTeX math rendering via **KaTeX**, with a live equation preview strip while editing.
-- **Interactive Knowledge Graph**
-  - Force-directed graph visualizing notes, uncreated wiki-links, and cited papers with drag, pan, zoom, search filtering, and a node inspector.
-- **PDF Annotation Studio**
-  - Render local PDF papers via `pdfjs-dist`, highlight regions, pin margin notes, draw Apple Pencil margin ink, and extract annotations into a linked research note.
-- **Citation Management**
-  - Import/export `.bib` (BibTeX), parse raw citations/DOIs via `/api/citation-parse`, copy formatted citations (**APA**, **IEEE**, **Chicago**, **BibTeX**), and insert `[@citeKey]` references directly into notes.
-- **Semantic & Keyword Search**
-  - Rank notes and handwritten OCR transcripts by conceptual similarity using `gemini-embedding-2` (`/api/embed`) with local vector caching and cited research synthesis (`/api/semantic-qa`).
-- **PDF Extraction & iPad PWA**
-  - Export notes (including paper layout, handwritten ink strokes, Markdown prose, OCR transcript, and bibliography) to `.pdf` via `jspdf`.
-  - Installable standalone Progressive Web App (`vite-plugin-pwa`) with offline caching, iPad Safari **Add to Home Screen** support, and a scannable QR code modal.
+- **Native iPadOS App + Standalone PWA (`ios/` + Capacitor 9)**
+  - Ready-to-run Xcode project (`npm run ios`) with a custom Swift `UIPencilInteraction` plugin (`SmartNotePencilPlugin.swift`) supporting **Apple Pencil Double-Tap**, **Apple Pencil Pro Squeeze**, low-latency WKWebView touch delivery, ProMotion 120Hz, and native iPadOS Share Sheet (*Save to Files, AirDrop, Zotero*).
+  - See [IPAD_INSTALL.md](./IPAD_INSTALL.md) for step-by-step iPad installation.
+- **Bear-Style Unified Paper Sheet (Markdown + Inline Pencil Sketches)**
+  - Markdown blocks (headings, `$...$` & `$$...$$` KaTeX math, interactive `- [ ]` tasks, code fences, tables, `[[wiki-links]]`, `[@citations]`, `#tags`) and **expandable inline Apple Pencil sketch blocks** flow together sequentially on the same Grid, Dotted, Lined, Cornell, or Blank paper sheet.
+  - Tap any paragraph to edit in-place with live math preview and an iPad virtual-keyboard **LaTeX Math Symbol Ribbon**; tap **+ Sketch** (or type `/sketch`, or tap the bottom of the paper with Apple Pencil) to sketch diagrams or derivations right between paragraphs.
+- **Zero-Lag 240Hz Apple Pencil Ink Engine & Gestures**
+  - Dual-layer DPR canvas (`static` cached `Path2D` layer + `desynchronized` wet-ink layer) reading 240Hz `getCoalescedEvents()` and `getPredictedEvents()` via `perfect-freehand` with zero React re-renders during strokes.
+  - Full gesture suite: **Double-Tap**, **Pencil Pro Squeeze floating palette**, **Hover nib preview**, **Draw & Hold (~0.4s) geometric shape snapping**, **Scratch-Out to erase**, **2-Finger Tap Undo / 3-Finger Tap Redo**, **Lasso select/move/recolor/duplicate/→LaTeX**, and **Auto Palm Rejection**.
+- **Researcher iPad Workflow Enhancements**
+  - **Split PDF Companion Reader**: Open a research PDF side-by-side next to your Bear note on iPad landscape; dragging a highlight automatically extracts the underlying PDF text and lets you 1-tap **Quote → Note** (`> "Excerpt…" [@citeKey, p. 4]`).
+  - **1-Tap Ink → LaTeX OCR**: Convert an inline sketch (or just a lassoed derivation) into clean Markdown and LaTeX equations directly below the sketch—works standalone on iPad with an on-device Gemini API key.
+  - **Direct DOI & arXiv Lookup**: Paste any arXiv ID (`2305.14314`) or DOI (`10.1038/...`) in Citations to resolve metadata directly on iPad via arXiv / Crossref APIs.
 
 ## Tech Stack
 
@@ -67,5 +59,7 @@
 
 - `npm run dev` — Starts Express + Vite dev server on port `3000`
 - `npm run build` — Builds the production frontend bundle into `dist/`
+- `npm run ios:sync` — Builds `dist/` and syncs assets + Swift plugins into `ios/`
+- `npm run ios` — Builds, syncs, and opens `ios/App/App.xcodeproj` in Xcode
 - `npm start` — Runs `server.ts` in production mode
 - `npm run lint` — Type-checks with `tsc --noEmit`

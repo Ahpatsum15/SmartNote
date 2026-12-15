@@ -13,7 +13,7 @@ export function extractWikiLinks(content: string): string[] {
 
 export function extractCitationKeys(content: string): string[] {
   const matches = new Set<string>();
-  const regex = /\[@([a-zA-Z0-9_:-]+)\]/g;
+  const regex = /\[@([a-zA-Z0-9_:-]+)(?:,\s*[^\]]+)?\]/g;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(content)) !== null) {
     matches.add(match[1].trim());
@@ -43,7 +43,11 @@ export function computeBacklinks(
   for (const note of allNotes) {
     if (note.id === targetNote.id) continue;
 
-    const combinedText = [note.content, note.ocrText].filter(Boolean).join("\n");
+    const sketchOcr = Object.values(note.sketches ?? {})
+      .map((s) => s.ocrText ?? "")
+      .filter(Boolean)
+      .join("\n");
+    const combinedText = [note.content, note.ocrText, sketchOcr].filter(Boolean).join("\n");
     const links = extractWikiLinks(combinedText);
     const hasExplicitLink = links.some((l) => l.toLowerCase() === targetTitleLower);
 
@@ -200,9 +204,27 @@ export function noteToObsidianMarkdown(
     "",
   ].join("\n");
 
-  const ocrSection = note.ocrText
-    ? `\n\n## Handwritten OCR Transcript\n\n${note.ocrText}\n`
-    : "";
+  const cleanedBody = note.content
+    .split("\n")
+    .map((line) => {
+      const m = line.trim().match(/^!\[sketch\]\(ink:([a-zA-Z0-9_-]+)\)$/);
+      if (!m) return line;
+      const sk = note.sketches?.[m[1]];
+      if (sk?.ocrText?.trim()) {
+        return `> **[Handwritten Sketch Transcript]**\n> ${sk.ocrText.trim().replace(/\n/g, "\n> ")}`;
+      }
+      return sk && sk.strokes.length > 0
+        ? `> *[Inline Apple Pencil Sketch — ${sk.strokes.length} strokes]*`
+        : "";
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  const ocrSection =
+    note.ocrText && !cleanedBody.includes(note.ocrText.trim())
+      ? `\n\n## Handwritten OCR Transcript\n\n${note.ocrText}\n`
+      : "";
 
   const bibSection =
     matchedCitations.length > 0
@@ -211,11 +233,14 @@ export function noteToObsidianMarkdown(
           .join("\n")}\n`
       : "";
 
-  return `${frontmatter}# ${note.title}\n\n${note.content}${ocrSection}${bibSection}`;
+  return `${frontmatter}# ${note.title}\n\n${cleanedBody}${ocrSection}${bibSection}`;
 }
 
 export function computeNoteTextHash(note: ResearchNote): string {
-  const payload = `${note.title}|${note.content}|${note.ocrText}`;
+  const sketchOcr = Object.values(note.sketches ?? {})
+    .map((s) => s.ocrText ?? "")
+    .join("|");
+  const payload = `${note.title}|${note.content}|${note.ocrText}|${sketchOcr}`;
   let hash = 0;
   for (let i = 0; i < payload.length; i++) {
     hash = (hash * 31 + payload.charCodeAt(i)) | 0;

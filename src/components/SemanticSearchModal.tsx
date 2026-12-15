@@ -9,6 +9,8 @@ import {
 } from "lucide-react";
 import { ResearchNote } from "../types/vault";
 import { computeNoteTextHash, cosineSimilarity } from "../lib/markdown";
+import { generateEmbeddings, loadAiConfig, runSemanticSynthesis } from "../lib/aiClient";
+import { Capacitor } from "@capacitor/core";
 import { LatexMath } from "./LatexMath";
 
 interface SemanticResult {
@@ -34,7 +36,13 @@ export const SemanticSearchModal: React.FC<SemanticSearchModalProps> = ({
   onSaveEmbeddings,
 }) => {
   const [query, setQuery] = useState("");
-  const [mode, setMode] = useState<"keyword" | "semantic">("semantic");
+  const [mode, setMode] = useState<"keyword" | "semantic">(() => {
+    if (Capacitor.isNativePlatform()) {
+      const cfg = loadAiConfig();
+      return cfg.geminiApiKey || cfg.serverBaseUrl ? "semantic" : "keyword";
+    }
+    return "semantic";
+  });
   const [isSearching, setIsSearching] = useState(false);
   const [semanticResults, setSemanticResults] = useState<SemanticResult[] | null>(null);
   const [synthesisAnswer, setSynthesisAnswer] = useState<string | null>(null);
@@ -45,18 +53,24 @@ export const SemanticSearchModal: React.FC<SemanticSearchModalProps> = ({
     if (!q) return [];
     return notes
       .map((n) => {
+        const sketchOcr = Object.values(n.sketches ?? {})
+          .map((s) => s.ocrText ?? "")
+          .filter(Boolean)
+          .join(" ");
+        const combinedOcr = [n.ocrText, sketchOcr].filter(Boolean).join(" ");
+        const cleanBody = n.content.replace(/!\[sketch\]\(ink:[^)]+\)/g, " ");
         const titleHit = n.title.toLowerCase().includes(q);
-        const bodyIdx = n.content.toLowerCase().indexOf(q);
-        const ocrIdx = n.ocrText.toLowerCase().indexOf(q);
+        const bodyIdx = cleanBody.toLowerCase().indexOf(q);
+        const ocrIdx = combinedOcr.toLowerCase().indexOf(q);
         if (!titleHit && bodyIdx === -1 && ocrIdx === -1) return null;
 
-        let snippet = n.content.slice(0, 150);
+        let snippet = cleanBody.slice(0, 150);
         if (ocrIdx !== -1) {
           const s = Math.max(0, ocrIdx - 35);
-          snippet = n.ocrText.slice(s, s + 150);
+          snippet = combinedOcr.slice(s, s + 150);
         } else if (bodyIdx !== -1) {
           const s = Math.max(0, bodyIdx - 35);
-          snippet = n.content.slice(s, s + 150);
+          snippet = cleanBody.slice(s, s + 150);
         }
 
         return {
@@ -88,22 +102,16 @@ export const SemanticSearchModal: React.FC<SemanticSearchModalProps> = ({
 
       const textsToEmbed: string[] = [query.trim()];
       for (const sn of staleNotes) {
+        const skOcr = Object.values(sn.sketches ?? {})
+          .map((s) => s.ocrText ?? "")
+          .filter(Boolean)
+          .join("\n");
         textsToEmbed.push(
-          `${sn.title}\n\n${sn.content}\n\nHandwritten OCR: ${sn.ocrText}`.trim()
+          `${sn.title}\n\n${sn.content.replace(/!\[sketch\]\(ink:[^)]+\)/g, "")}\n\nHandwritten OCR: ${sn.ocrText} ${skOcr}`.trim()
         );
       }
 
-      const embedResp = await fetch("/api/embed", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ texts: textsToEmbed }),
-      });
-      const embedData = await embedResp.json();
-      if (!embedResp.ok) {
-        throw new Error(embedData.error || "Embedding search failed.");
-      }
-
-      const vectors: number[][] = embedData.embeddings ?? [];
+      const vectors: number[][] = await generateEmbeddings(textsToEmbed);
       const queryVec = vectors[0] ?? [];
 
       const updates: Array<{ id: string; embedding: number[]; hash: string }> = [];
@@ -145,14 +153,9 @@ export const SemanticSearchModal: React.FC<SemanticSearchModalProps> = ({
         score: r.score,
       }));
 
-      const qaResp = await fetch("/api/semantic-qa", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: query.trim(), contextNotes: topNotes }),
-      });
-      if (qaResp.ok) {
-        const qaData = await qaResp.json();
-        setSynthesisAnswer(qaData.answer || null);
+      const answer = await runSemanticSynthesis(query.trim(), topNotes);
+      if (answer) {
+        setSynthesisAnswer(answer);
       }
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : "Semantic search error.");

@@ -48,6 +48,8 @@ export const GraphView: React.FC<GraphViewProps> = ({
   const dragStateRef = useRef<{
     mode: "none" | "node" | "pan";
     nodeId?: string;
+    wasAlreadySelected?: boolean;
+    moved?: boolean;
     startX: number;
     startY: number;
     origPanX: number;
@@ -244,6 +246,10 @@ export const GraphView: React.FC<GraphViewProps> = ({
     const st = dragStateRef.current;
     if (st.mode === "none") return;
 
+    if (Math.hypot(e.clientX - st.startX, e.clientY - st.startY) > 6) {
+      st.moved = true;
+    }
+
     if (st.mode === "pan") {
       setPan({
         x: st.origPanX + (e.clientX - st.startX),
@@ -261,6 +267,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
   };
 
   const handlePointerUp = () => {
+    const st = dragStateRef.current;
+    // iPad / Apple Pencil friendly: tapping an already-selected node opens it without needing desktop double-click!
+    if (st.mode === "node" && st.wasAlreadySelected && !st.moved && st.nodeId) {
+      const tapped = nodeById.get(st.nodeId);
+      if (tapped?.kind === "note") onOpenNote(tapped.id);
+      if (tapped?.kind === "ghost") onCreateNoteByTitle(tapped.label);
+    }
     dragStateRef.current.mode = "none";
   };
 
@@ -400,10 +413,13 @@ export const GraphView: React.FC<GraphViewProps> = ({
                   className="cursor-pointer"
                   onPointerDown={(e) => {
                     e.stopPropagation();
+                    const already = selectedNodeId === node.id;
                     setSelectedNodeId(node.id);
                     dragStateRef.current = {
                       mode: "node",
                       nodeId: node.id,
+                      wasAlreadySelected: already,
+                      moved: false,
                       startX: e.clientX,
                       startY: e.clientY,
                       origPanX: pan.x,
@@ -457,9 +473,36 @@ export const GraphView: React.FC<GraphViewProps> = ({
             Uncreated Link
           </span>
           <span className="ml-auto hidden sm:inline">
-            Drag nodes to arrange · Double-click a node to open
+            Drag to arrange · Tap selected node again to open
           </span>
         </div>
+
+        {/* Floating iPad Portrait / Compact Node Action Card */}
+        {(selectedNote || selectedNode?.kind === "ghost") && (
+          <div className="lg:hidden absolute left-4 right-4 bottom-12 z-20 p-3.5 rounded-xl bg-white/95 dark:bg-[#141923]/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 shadow-xl flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                {selectedNote ? selectedNote.title : selectedNode?.label}
+              </div>
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {selectedNote
+                  ? `${selectedNote.folder} · ${selectedNode?.degree ?? 0} links`
+                  : "Uncreated [[wiki-link]]"}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedNote) onOpenNote(selectedNote.id);
+                else if (selectedNode) onCreateNoteByTitle(selectedNode.label);
+              }}
+              className="min-h-[38px] px-3.5 rounded-lg bg-[#254EDB] text-white text-xs font-medium shrink-0 flex items-center gap-1.5"
+            >
+              <span>{selectedNote ? "Open Note" : "Create Note"}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Side Inspector for Selected Node */}

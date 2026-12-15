@@ -71,9 +71,9 @@ export const ShareExportModal: React.FC<ShareExportModalProps> = ({
         <div className="p-5 space-y-3">
           <button
             type="button"
-            onClick={() => {
-              exportNoteToPdf(note, citations);
-              onNotify("Exported PDF with paper layout, ink strokes, and citations.");
+            onClick={async () => {
+              await exportNoteToPdf(note, citations);
+              onNotify("Exported unified PDF with Bear layout, inline sketches, and citations.");
               onClose();
             }}
             className="w-full min-h-[52px] px-4 py-3 rounded-xl bg-[#254EDB] text-white hover:bg-[#1E40AF] flex items-center justify-between transition-colors"
@@ -91,9 +91,9 @@ export const ShareExportModal: React.FC<ShareExportModalProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              downloadMarkdownFile(note, citations);
-              onNotify("Downloaded Obsidian-compatible .md file.");
+            onClick={async () => {
+              await downloadMarkdownFile(note, citations);
+              onNotify("Exported Obsidian-compatible .md file.");
               onClose();
             }}
             className="w-full min-h-[52px] px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-[#161B24] flex items-center justify-between transition-colors"

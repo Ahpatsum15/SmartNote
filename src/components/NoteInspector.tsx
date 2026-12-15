@@ -1,9 +1,8 @@
-import React from "react";
+import React, { useState } from "react";
 import {
   ArrowDownLeft,
   ArrowUpRight,
-  FileText,
-  Sparkles,
+  Pin,
   Plus,
   X,
 } from "lucide-react";
@@ -57,7 +56,29 @@ export const NoteInspector: React.FC<NoteInspectorProps> = ({
   isDrawerOpen = false,
   onCloseDrawer,
 }) => {
-  const outgoingTitles = extractWikiLinks(`${note.content}\n${note.ocrText}`);
+  const [newTagInput, setNewTagInput] = useState("");
+  const sketchOcrList = Object.values(note.sketches ?? {})
+    .map((s) => s.ocrText?.trim() ?? "")
+    .filter(Boolean);
+  const combinedOcrText = [note.ocrText?.trim(), ...sketchOcrList]
+    .filter(Boolean)
+    .filter((v, idx, arr) => arr.indexOf(v) === idx)
+    .join("\n\n");
+  const outgoingTitles = extractWikiLinks(`${note.content}\n${combinedOcrText}`);
+
+  const handleAddTag = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = newTagInput
+      .trim()
+      .replace(/^#+/, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "");
+    if (!cleaned) return;
+    if (!note.tags.includes(cleaned)) {
+      onUpdatePaper({ tags: [...note.tags, cleaned] });
+    }
+    setNewTagInput("");
+  };
 
   return (
     <>
@@ -88,8 +109,77 @@ export const NoteInspector: React.FC<NoteInspectorProps> = ({
             </button>
           </div>
         )}
+      {/* Folder, Pin & Tag Metadata */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+            Organization
+          </h3>
+          <button
+            type="button"
+            onClick={() => onUpdatePaper({ pinned: !note.pinned })}
+            className={`px-2 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors ${
+              note.pinned
+                ? "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300"
+                : "text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            <Pin className="w-3 h-3" />
+            <span>{note.pinned ? "Pinned" : "Pin Note"}</span>
+          </button>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-500 dark:text-slate-400">Folder</span>
+          <input
+            type="text"
+            value={note.folder}
+            onChange={(e) => onUpdatePaper({ folder: e.target.value })}
+            placeholder="General"
+            className="w-40 text-xs px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-transparent text-slate-700 dark:text-slate-200 outline-none focus:border-[#254EDB]"
+          />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap gap-1">
+            {note.tags.map((tag) => (
+              <span
+                key={tag}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-slate-100 dark:bg-[#1B2230] text-slate-700 dark:text-slate-300"
+              >
+                <span>#{tag}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdatePaper({ tags: note.tags.filter((t) => t !== tag) })
+                  }
+                  className="text-slate-400 hover:text-rose-500"
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+          <form onSubmit={handleAddTag} className="flex items-center gap-1">
+            <input
+              type="text"
+              value={newTagInput}
+              onChange={(e) => setNewTagInput(e.target.value)}
+              placeholder="Add #tag..."
+              className="flex-1 text-xs px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-transparent text-slate-700 dark:text-slate-200 outline-none focus:border-[#254EDB]"
+            />
+            <button
+              type="submit"
+              className="px-2 py-1 rounded-md text-xs font-medium bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+            >
+              Add
+            </button>
+          </form>
+        </div>
+      </section>
+
       {/* Paper Layout Customizer */}
-      <section>
+      <section className="pt-4 border-t border-slate-200 dark:border-slate-800">
         <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100 mb-3">
           Paper Layout
         </h3>
@@ -145,7 +235,7 @@ export const NoteInspector: React.FC<NoteInspectorProps> = ({
           </select>
         </div>
 
-        {note.paperTemplate === "lined" && (
+        {(note.paperTemplate === "lined" || note.paperTemplate === "cornell") && (
           <label className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
             <span>Left Margin Rule</span>
             <input
@@ -164,22 +254,22 @@ export const NoteInspector: React.FC<NoteInspectorProps> = ({
           <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
             Handwriting OCR Index
           </h3>
-          {note.ocrText && (
+          {combinedOcrText && (
             <button
               type="button"
               onClick={onInsertOcrIntoMarkdown}
               className="text-[11px] font-medium text-[#254EDB] dark:text-[#60A5FA] hover:underline flex items-center gap-0.5"
             >
               <Plus className="w-3 h-3" />
-              <span>Copy to MD</span>
+              <span>Append to Note</span>
             </button>
           )}
         </div>
 
-        {note.ocrText ? (
+        {combinedOcrText ? (
           <div className="space-y-2">
-            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#161B24] p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
-              {note.ocrText}
+            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-[#161B24] p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 whitespace-pre-wrap">
+              {combinedOcrText}
             </p>
             {note.ocrEquations.length > 0 && (
               <div className="space-y-1.5 p-2.5 rounded-lg bg-slate-50 dark:bg-[#161B24] border border-slate-200 dark:border-slate-800">

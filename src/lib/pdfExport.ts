@@ -1,6 +1,9 @@
 import { jsPDF } from "jspdf";
-import { CitationEntry, ResearchNote } from "../types/vault";
+import { CitationEntry, InkStroke, ResearchNote } from "../types/vault";
 import { extractCitationKeys, formatCitation, noteToObsidianMarkdown } from "./markdown";
+import { adaptInkColor, SKETCH_W, unionBBox } from "./ink";
+import { SKETCH_TOKEN_RE } from "./paperStyles";
+import { exportOrShareFile } from "./fileExport";
 
 const TINT_HEX: Record<ResearchNote["paperTint"], [number, number, number]> = {
   cream: [250, 248, 243],
@@ -24,200 +27,272 @@ function drawPaperBackgroundOnPdf(doc: jsPDF, note: ResearchNote, pageW: number,
   doc.rect(0, 0, pageW, pageH, "F");
 
   const isDark = note.paperTint === "midnight";
-  const lineRgb: [number, number, number] = isDark ? [48, 54, 66] : [214, 220, 230];
+  const lineRgb: [number, number, number] = isDark ? [44, 50, 62] : [222, 228, 236];
   const step = note.paperSpacing === "compact" ? 16 : note.paperSpacing === "wide" ? 28 : 22;
 
   doc.setDrawColor(...lineRgb);
-  doc.setLineWidth(0.5);
+  doc.setLineWidth(0.45);
 
   if (note.paperTemplate === "grid") {
-    for (let x = step; x < pageW; x += step) {
-      doc.line(x, 0, x, pageH);
-    }
-    for (let y = step; y < pageH; y += step) {
-      doc.line(0, y, pageW, y);
-    }
+    for (let x = step; x < pageW; x += step) doc.line(x, 0, x, pageH);
+    for (let y = step; y < pageH; y += step) doc.line(0, y, pageW, y);
   } else if (note.paperTemplate === "dotted") {
-    const dotRgb: [number, number, number] = isDark ? [75, 85, 101] : [182, 192, 206];
+    const dotRgb: [number, number, number] = isDark ? [75, 85, 101] : [188, 198, 212];
     doc.setFillColor(dotRgb[0], dotRgb[1], dotRgb[2]);
     for (let x = step; x < pageW; x += step) {
       for (let y = step; y < pageH; y += step) {
-        doc.circle(x, y, 0.75, "F");
+        doc.circle(x, y, 0.7, "F");
       }
     }
-  } else if (note.paperTemplate === "lined") {
-    for (let y = 72; y < pageH - 24; y += step) {
+  } else if (note.paperTemplate === "lined" || note.paperTemplate === "cornell") {
+    for (let y = 76; y < pageH - 28; y += step) {
       doc.line(0, y, pageW, y);
     }
     if (note.showMarginLine) {
-      doc.setDrawColor(239, 120, 120);
+      doc.setDrawColor(232, 130, 134);
       doc.setLineWidth(0.75);
-      doc.line(54, 0, 54, pageH);
-    }
-  } else if (note.paperTemplate === "cornell") {
-    // Header line, cue column, summary footer
-    doc.setDrawColor(isDark ? 71 : 185, isDark ? 85 : 195, isDark ? 105 : 210);
-    doc.setLineWidth(0.9);
-    doc.line(24, 68, pageW - 24, 68);
-    doc.line(165, 68, 165, pageH - 96);
-    doc.line(24, pageH - 96, pageW - 24, pageH - 96);
-
-    doc.setDrawColor(...lineRgb);
-    doc.setLineWidth(0.45);
-    for (let y = 90; y < pageH - 96; y += step) {
-      doc.line(165, y, pageW - 24, y);
+      doc.line(52, 0, 52, pageH);
     }
   }
 }
 
-export function exportNoteToPdf(note: ResearchNote, citations: CitationEntry[]): void {
+function drawStrokesInBox(
+  doc: jsPDF,
+  strokes: InkStroke[],
+  isDark: boolean,
+  startX: number,
+  startY: number,
+  boxWidthPt: number,
+  virtualWidth: number
+) {
+  const scale = boxWidthPt / virtualWidth;
+  for (const stroke of strokes) {
+    if (stroke.points.length === 0) continue;
+    const adaptedHex = adaptInkColor(stroke.color, isDark);
+    const [r, g, b] = hexToRgb(adaptedHex);
+
+    if (stroke.tool === "highlighter") {
+      doc.setDrawColor(
+        Math.min(255, Math.round(r * 0.5 + (isDark ? 40 : 255) * 0.5)),
+        Math.min(255, Math.round(g * 0.5 + (isDark ? 40 : 255) * 0.5)),
+        Math.min(255, Math.round(b * 0.5 + (isDark ? 40 : 255) * 0.5))
+      );
+    } else {
+      doc.setDrawColor(r, g, b);
+    }
+
+    doc.setLineWidth(Math.max(0.75, stroke.width * scale * 0.95));
+    doc.setLineCap("round");
+    doc.setLineJoin("round");
+
+    if (stroke.points.length === 1) {
+      const pt = stroke.points[0];
+      doc.setFillColor(r, g, b);
+      doc.circle(
+        startX + pt.x * scale,
+        startY + pt.y * scale,
+        Math.max(0.8, stroke.width * scale * 0.5),
+        "F"
+      );
+      continue;
+    }
+
+    for (let i = 1; i < stroke.points.length; i++) {
+      const prev = stroke.points[i - 1];
+      const curr = stroke.points[i];
+      doc.line(
+        startX + prev.x * scale,
+        startY + prev.y * scale,
+        startX + curr.x * scale,
+        startY + curr.y * scale
+      );
+    }
+  }
+}
+
+export async function exportNoteToPdf(
+  note: ResearchNote,
+  citations: CitationEntry[]
+): Promise<void> {
   const doc = new jsPDF({ unit: "pt", format: "letter" });
   const pageW = doc.internal.pageSize.getWidth(); // 612
   const pageH = doc.internal.pageSize.getHeight(); // 792
   const isDark = note.paperTint === "midnight";
 
-  // Page 1: Paper layout + Title + Ink Layer + Markdown Preview
+  const startX =
+    (note.paperTemplate === "lined" || note.paperTemplate === "cornell") &&
+    note.showMarginLine
+      ? 66
+      : 48;
+  const maxWidth = pageW - startX - 48;
+
+  const newSheet = () => {
+    doc.addPage();
+    drawPaperBackgroundOnPdf(doc, note, pageW, pageH);
+    doc.setTextColor(isDark ? 226 : 30, isDark ? 232 : 41, isDark ? 240 : 59);
+  };
+
   drawPaperBackgroundOnPdf(doc, note, pageW, pageH);
 
   // Header metadata
   doc.setTextColor(isDark ? 241 : 17, isDark ? 245 : 24, isDark ? 249 : 39);
   doc.setFont("helvetica", "bold");
-  doc.setFontSize(17);
-  doc.text(note.title || "Untitled Note", 44, 46);
+  doc.setFontSize(18);
+  doc.text(note.title || "Untitled Note", startX, 48);
 
   doc.setFont("helvetica", "normal");
   doc.setFontSize(8.5);
   doc.setTextColor(isDark ? 148 : 100, isDark ? 163 : 116, isDark ? 184 : 139);
+  const tagStr = note.tags.length > 0 ? `  ·  #${note.tags.join(" #")}` : "";
   const metaLine = `${note.folder}  ·  ${note.paperTemplate.toUpperCase()} paper  ·  Updated ${new Date(
     note.updatedAt
-  ).toLocaleDateString()}`;
-  doc.text(metaLine, 44, 60);
+  ).toLocaleDateString()}${tagStr}`;
+  doc.text(metaLine, startX, 62);
 
-  // Render handwritten ink strokes scaled from virtual 1200x1600 -> 612x792
-  const scaleX = pageW / 1200;
-  const scaleY = pageH / 1600;
+  let cursorY = 88;
+  doc.setTextColor(isDark ? 226 : 30, isDark ? 232 : 41, isDark ? 240 : 59);
 
-  for (const stroke of note.strokes) {
-    if (stroke.points.length < 2) continue;
-    const [r, g, b] = hexToRgb(stroke.color);
-    if (stroke.tool === "highlighter") {
-      doc.setDrawColor(
-        Math.min(255, Math.round(r * 0.45 + 255 * 0.55)),
-        Math.min(255, Math.round(g * 0.45 + 255 * 0.55)),
-        Math.min(255, Math.round(b * 0.45 + 255 * 0.55))
-      );
-    } else {
-      doc.setDrawColor(r, g, b);
+  // Render Bear-style unified document sequentially (Markdown blocks + Inline Sketches in exact flow!)
+  const lines = note.content.split("\n");
+  let inCodeFence = false;
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith("```")) {
+      inCodeFence = !inCodeFence;
+      cursorY += 4;
+      continue;
     }
-    doc.setLineWidth(Math.max(0.8, stroke.width * scaleX * 1.1));
-    doc.setLineCap("round");
-    doc.setLineJoin("round");
 
-    for (let i = 1; i < stroke.points.length; i++) {
-      const prev = stroke.points[i - 1];
-      const curr = stroke.points[i];
-      doc.line(prev.x * scaleX, prev.y * scaleY, curr.x * scaleX, curr.y * scaleY);
+    // Inline Bear Sketch Block -> render strokes sequentially in document flow!
+    if (!inCodeFence) {
+      const skMatch = trimmed.match(SKETCH_TOKEN_RE);
+      if (skMatch) {
+        const sk = note.sketches?.[skMatch[1]];
+        if (sk && sk.strokes.length > 0) {
+          const scale = maxWidth / SKETCH_W;
+          const bbox = unionBBox(sk.strokes);
+          const effectiveVirtualH = bbox
+            ? Math.min(sk.height, Math.max(140, bbox.maxY + 24))
+            : sk.height;
+          const blockHeightPt = Math.min(pageH - 110, effectiveVirtualH * scale);
+
+          if (cursorY + blockHeightPt > pageH - 48) {
+            newSheet();
+            cursorY = 54;
+          }
+
+          drawStrokesInBox(doc, sk.strokes, isDark, startX, cursorY, maxWidth, SKETCH_W);
+          cursorY += blockHeightPt + 14;
+          doc.setTextColor(isDark ? 226 : 30, isDark ? 232 : 41, isDark ? 240 : 59);
+        }
+        continue;
+      }
+    }
+
+    if (!trimmed) {
+      cursorY += 7;
+      continue;
+    }
+
+    const cleanLine = rawLine
+      .replace(/\[\[([^[\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => alias || target)
+      .trimEnd();
+
+    const isHeading = !inCodeFence && cleanLine.startsWith("#");
+    const text = inCodeFence
+      ? cleanLine
+      : cleanLine
+          .replace(/^#{1,4}\s*/, "")
+          .replace(/^[-*]\s+\[([ xX])\]\s+/, (_m, c) => (c.toLowerCase() === "x" ? "[x] " : "[ ] "))
+          .replace(/^[-*]\s+/, "• ")
+          .replace(/^>\s*/, "“");
+
+    doc.setFont(inCodeFence ? "courier" : "helvetica", isHeading ? "bold" : "normal");
+    doc.setFontSize(isHeading ? 12 : inCodeFence ? 9 : 10);
+
+    const wrapped = doc.splitTextToSize(text, maxWidth);
+    for (const wLine of wrapped) {
+      if (cursorY > pageH - 52) {
+        newSheet();
+        cursorY = 54;
+      }
+      doc.text(wLine, startX, cursorY);
+      cursorY += isHeading ? 15.5 : 13.5;
+    }
+    if (isHeading) cursorY += 3;
+  }
+
+  // Fallback for any un-migrated legacy strokes (placed sequentially below prose, never overlapping!)
+  if (note.strokes && note.strokes.length > 0) {
+    const bbox = unionBBox(note.strokes);
+    if (bbox) {
+      const scale = maxWidth / 1200;
+      const hPt = Math.min(pageH - 110, (bbox.maxY + 32) * scale);
+      if (cursorY + hPt > pageH - 48) {
+        newSheet();
+        cursorY = 54;
+      }
+      drawStrokesInBox(doc, note.strokes, isDark, startX, cursorY, maxWidth, 1200);
+      cursorY += hPt + 14;
     }
   }
 
-  // Render typed Markdown notes cleanly on Page 1 (left/main column) or Page 2 if heavy ink
-  const cleanBody = note.content
-    .replace(/\[\[([^[\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, target, alias) => alias || target)
-    .trim();
+  // Citations & OCR transcript footer
+  const citeKeys = extractCitationKeys(note.content);
+  const usedCitations = citations.filter((c) => citeKeys.includes(c.citeKey));
 
-  if (cleanBody.length > 0) {
-    const startX = note.paperTemplate === "cornell" ? 180 : 44;
-    const maxWidth = note.strokes.length > 0 ? Math.min(300, pageW - startX - 44) : pageW - startX - 44;
-    let cursorY = 92;
-
-    doc.setTextColor(isDark ? 226 : 30, isDark ? 232 : 41, isDark ? 240 : 59);
-    const paragraphs = cleanBody.split("\n");
-
-    for (const rawLine of paragraphs) {
-      const line = rawLine.trimEnd();
-      if (!line) {
-        cursorY += 8;
-        continue;
-      }
-
-      const isHeading = line.startsWith("#");
-      const text = line.replace(/^#{1,4}\s*/, "").replace(/^[-*]\s+/, "• ").replace(/^>\s*/, "“");
-
-      doc.setFont("helvetica", isHeading ? "bold" : "normal");
-      doc.setFontSize(isHeading ? 11.5 : 9.8);
-
-      const wrapped = doc.splitTextToSize(text, maxWidth);
-      for (const wLine of wrapped) {
-        if (cursorY > pageH - 56) {
-          doc.addPage();
-          drawPaperBackgroundOnPdf(doc, note, pageW, pageH);
-          cursorY = 56;
-          doc.setTextColor(isDark ? 226 : 30, isDark ? 232 : 41, isDark ? 240 : 59);
-        }
-        doc.text(wLine, startX, cursorY);
-        cursorY += isHeading ? 15 : 13;
-      }
-      if (isHeading) cursorY += 3;
+  if (usedCitations.length > 0 || note.ocrText.trim()) {
+    if (cursorY > pageH - 140) {
+      newSheet();
+      cursorY = 54;
+    } else {
+      cursorY += 16;
     }
 
-    // Citations & OCR transcript footer / second page
-    const citeKeys = extractCitationKeys(note.content);
-    const usedCitations = citations.filter((c) => citeKeys.includes(c.citeKey));
-
-    if (usedCitations.length > 0 || note.ocrText.trim()) {
-      if (cursorY > pageH - 160) {
-        doc.addPage();
-        drawPaperBackgroundOnPdf(doc, note, pageW, pageH);
-        cursorY = 56;
-      } else {
-        cursorY += 16;
+    if (note.ocrText.trim()) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10.5);
+      doc.setTextColor(37, 78, 219);
+      doc.text("Indexed Handwriting OCR Transcript", startX, cursorY);
+      cursorY += 14;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9.2);
+      doc.setTextColor(isDark ? 203 : 51, isDark ? 213 : 65, isDark ? 225 : 85);
+      const ocrWrapped = doc.splitTextToSize(note.ocrText, maxWidth);
+      for (const w of ocrWrapped) {
+        if (cursorY > pageH - 48) {
+          newSheet();
+          cursorY = 54;
+        }
+        doc.text(w, startX, cursorY);
+        cursorY += 12;
       }
+      cursorY += 12;
+    }
 
-      if (note.ocrText.trim()) {
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(10.5);
-        doc.setTextColor(37, 78, 219);
-        doc.text("Handwritten OCR Transcript", startX, cursorY);
-        cursorY += 14;
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(9.2);
-        doc.setTextColor(isDark ? 203 : 51, isDark ? 213 : 65, isDark ? 225 : 85);
-        const ocrWrapped = doc.splitTextToSize(note.ocrText, pageW - startX - 44);
-        for (const w of ocrWrapped) {
+    if (usedCitations.length > 0) {
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(10.5);
+      doc.setTextColor(37, 78, 219);
+      doc.text("References", startX, cursorY);
+      cursorY += 14;
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(9);
+      doc.setTextColor(isDark ? 203 : 51, isDark ? 213 : 65, isDark ? 225 : 85);
+      for (const cit of usedCitations) {
+        const refStr = `[${cit.citeKey}] ${formatCitation(cit, "apa")}`;
+        const refWrapped = doc.splitTextToSize(refStr, maxWidth);
+        for (const w of refWrapped) {
           if (cursorY > pageH - 48) {
-            doc.addPage();
-            drawPaperBackgroundOnPdf(doc, note, pageW, pageH);
-            cursorY = 56;
+            newSheet();
+            cursorY = 54;
           }
           doc.text(w, startX, cursorY);
           cursorY += 12;
         }
-        cursorY += 12;
-      }
-
-      if (usedCitations.length > 0) {
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(10.5);
-        doc.setTextColor(37, 78, 219);
-        doc.text("References", startX, cursorY);
-        cursorY += 14;
-        doc.setFont("helvetica", "normal");
-        doc.setFontSize(9);
-        doc.setTextColor(isDark ? 203 : 51, isDark ? 213 : 65, isDark ? 225 : 85);
-        for (const cit of usedCitations) {
-          const refStr = `[${cit.citeKey}] ${formatCitation(cit, "apa")}`;
-          const refWrapped = doc.splitTextToSize(refStr, pageW - startX - 44);
-          for (const w of refWrapped) {
-            if (cursorY > pageH - 48) {
-              doc.addPage();
-              drawPaperBackgroundOnPdf(doc, note, pageW, pageH);
-              cursorY = 56;
-            }
-            doc.text(w, startX, cursorY);
-            cursorY += 12;
-          }
-          cursorY += 4;
-        }
+        cursorY += 4;
       }
     }
   }
@@ -226,20 +301,30 @@ export function exportNoteToPdf(note: ResearchNote, citations: CitationEntry[]):
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
-  doc.save(`${safeFileName || "smartnote-note"}.pdf`);
+
+  const arrayBuf = doc.output("arraybuffer");
+  await exportOrShareFile({
+    fileName: `${safeFileName || "smartnote-note"}.pdf`,
+    mimeType: "application/pdf",
+    data: arrayBuf,
+    title: note.title || "SmartNote PDF",
+  });
 }
 
-export function downloadMarkdownFile(note: ResearchNote, citations: CitationEntry[]): void {
+export async function downloadMarkdownFile(
+  note: ResearchNote,
+  citations: CitationEntry[]
+): Promise<void> {
   const md = noteToObsidianMarkdown(note, citations);
-  const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
   const safeFileName = (note.title || "note")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/(^-|-$)/g, "");
-  a.href = url;
-  a.download = `${safeFileName || "note"}.md`;
-  a.click();
-  URL.revokeObjectURL(url);
+
+  await exportOrShareFile({
+    fileName: `${safeFileName || "note"}.md`,
+    mimeType: "text/markdown;charset=utf-8",
+    data: md,
+    title: `${note.title}.md`,
+  });
 }
