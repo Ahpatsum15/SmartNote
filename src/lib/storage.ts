@@ -79,19 +79,43 @@ export interface LoadedVault {
 }
 
 export async function loadLocalVault(): Promise<LoadedVault> {
-  const db = await openVaultDb();
+  const fallbackVault = (): LoadedVault => ({
+    notes: SEED_NOTES.map((n) => migrateNoteToInlineSketches(n).note),
+    citations: [...SEED_CITATIONS],
+    pdfs: [],
+  });
+
+  if (typeof indexedDB === "undefined") {
+    return fallbackVault();
+  }
+
+  let db: IDBDatabase;
+  try {
+    db = await Promise.race([
+      openVaultDb(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("IndexedDB open timed out")), 3000)
+      ),
+    ]);
+  } catch (err) {
+    console.warn("IndexedDB unavailable or timed out; using in-memory vault:", err);
+    return fallbackVault();
+  }
+
   const seeded = await txGet<{ key: string; value: boolean }>(db, STORE_META, "seeded");
 
   if (!seeded?.value) {
-    const samplePdf = createSampleResearchPdf();
     for (const n of SEED_NOTES) {
       await txPut(db, STORE_NOTES, n);
     }
     for (const c of SEED_CITATIONS) {
       await txPut(db, STORE_CITATIONS, c);
     }
-    await txPut(db, STORE_PDFS, samplePdf);
     await txPut(db, STORE_META, { key: "seeded", value: true });
+    // Lazily generate sample PDF without blocking initial notebook startup
+    void createSampleResearchPdf()
+      .then((samplePdf) => txPut(db, STORE_PDFS, samplePdf))
+      .catch(() => {});
   }
 
   const [rawNotes, citations, pdfs] = await Promise.all([

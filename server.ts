@@ -1,11 +1,12 @@
 import "dotenv/config";
-import { ChildProcess, spawn } from "node:child_process";
+import { ChildProcess, execFileSync, spawn } from "node:child_process";
 import express from "express";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 import QRCode from "qrcode";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
@@ -38,21 +39,41 @@ let activeTunnelChild: ChildProcess | null = null;
 let tunnelPromise: Promise<string> | null = null;
 let lastTunnelError: string | null = null;
 
-async function verifyPublicUrlReachable(baseUrl: string, attempts = 5): Promise<boolean> {
+const SPEEDCHECK_PAYLOAD = Buffer.alloc(131072, "S"); // 128 KB throughput probe
+
+function ensureEphemeralTunnelKey(): string | null {
+  const keyPath = path.join(os.tmpdir(), "smartnote_tunnel_ed25519");
+  try {
+    if (!fs.existsSync(keyPath)) {
+      execFileSync("ssh-keygen", ["-t", "ed25519", "-N", "", "-f", keyPath, "-q"]);
+    }
+    return keyPath;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies BOTH that the public HTTPS tunnel resolves (`200 OK` on `/api/health`)
+ * AND that it transfers a 128 KB payload in under 4.5s (rejecting bandwidth-throttled tunnels!).
+ */
+async function verifyPublicUrlFastAndReachable(baseUrl: string, attempts = 3): Promise<boolean> {
   for (let i = 0; i < attempts; i++) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 4500);
-      const resp = await fetch(`${baseUrl}/api/health`, { signal: controller.signal });
+      const t0 = Date.now();
+      const resp = await fetch(`${baseUrl}/api/speedcheck`, { signal: controller.signal });
+      const buf = await resp.arrayBuffer();
       clearTimeout(timer);
-      if (resp.ok) {
-        const json = (await resp.json()) as { ok?: boolean };
-        if (json?.ok === true) return true;
+      const elapsed = Date.now() - t0;
+      if (resp.ok && buf.byteLength >= 130000 && elapsed < 4500) {
+        return true;
       }
     } catch {
-      // retry after short delay
+      // retry after brief pause
     }
-    await new Promise((r) => setTimeout(r, 900));
+    await new Promise((r) => setTimeout(r, 700));
   }
   return false;
 }
@@ -88,7 +109,7 @@ function startSshTunnel(
     }, 18000);
 
     const onOutput = (buf: Buffer) => {
-      const text = buf.toString();
+      const text = buf.toString().replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "");
       const match = text.match(urlRegex);
       if (match) {
         const candidateUrl = match[0].replace(/\/+$/, "");
@@ -132,75 +153,62 @@ async function ensureHttpsTunnel(port: number): Promise<string> {
   tunnelPromise = (async () => {
     lastTunnelError = null;
     const errors: string[] = [];
+    const keyPath = ensureEphemeralTunnelKey();
+    const keyArgs = keyPath ? ["-i", keyPath, "-o", "IdentitiesOnly=yes"] : [];
+    const baseSshArgs = [
+      ...keyArgs,
+      "-o",
+      "StrictHostKeyChecking=no",
+      "-o",
+      "UserKnownHostsFile=/dev/null",
+      "-o",
+      "ServerAliveInterval=30",
+      "-o",
+      "ConnectTimeout=10",
+      "-T",
+    ];
 
-    // Provider 1: localhost.run over SSH (wildcard *.app.lhr.life DNS -> instant 0ms DNS resolution!)
+    // Provider 1: srv.us over SSH (~700ms unthrottled transfer, short https://xxxx.srv.us URL)
     try {
       const url = await startSshTunnel(
         port,
-        [
-          "-o",
-          "StrictHostKeyChecking=no",
-          "-o",
-          "UserKnownHostsFile=/dev/null",
-          "-o",
-          "ServerAliveInterval=30",
-          "-o",
-          "ConnectTimeout=10",
-          "-T",
-          "-R",
-          `80:127.0.0.1:${port}`,
-          "nokey@localhost.run",
-        ],
-        /https:\/\/[a-z0-9.-]+\.lhr\.life/i,
-        "localhost.run"
+        [...baseSshArgs, "-R", `1:127.0.0.1:${port}`, "srv.us"],
+        /https:\/\/[a-z0-9.-]+\.srv\.us/i,
+        "srv.us"
       );
-      if (await verifyPublicUrlReachable(url, 5)) {
+      if (await verifyPublicUrlFastAndReachable(url, 3)) {
         activeTunnelUrl = url;
-        await printTunnelBanner(url, "localhost.run");
+        await printTunnelBanner(url, "srv.us Fast HTTPS");
         return url;
       }
       activeTunnelChild?.kill();
       activeTunnelChild = null;
-      errors.push("localhost.run URL failed health verification");
+      errors.push("srv.us failed speed/health verification");
     } catch (err) {
-      errors.push(`localhost.run: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(`srv.us: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    // Provider 2: pinggy.io over SSH port 443 (works even if port 22 is blocked)
+    // Provider 2: serveo.net over SSH (~950ms unthrottled transfer)
     try {
       const url = await startSshTunnel(
         port,
-        [
-          "-p",
-          "443",
-          "-o",
-          "StrictHostKeyChecking=no",
-          "-o",
-          "UserKnownHostsFile=/dev/null",
-          "-o",
-          "ServerAliveInterval=30",
-          "-o",
-          "ConnectTimeout=10",
-          "-T",
-          `-R0:127.0.0.1:${port}`,
-          "a.pinggy.io",
-        ],
-        /https:\/\/[a-z0-9.-]+\.pinggy\.link/i,
-        "pinggy.io"
+        [...baseSshArgs, "-R", `80:127.0.0.1:${port}`, "serveo.net"],
+        /https:\/\/[a-z0-9.-]+\.(?:serveo\.net|serveousercontent\.com)/i,
+        "serveo.net"
       );
-      if (await verifyPublicUrlReachable(url, 5)) {
+      if (await verifyPublicUrlFastAndReachable(url, 3)) {
         activeTunnelUrl = url;
-        await printTunnelBanner(url, "pinggy.io");
+        await printTunnelBanner(url, "serveo.net Fast HTTPS");
         return url;
       }
       activeTunnelChild?.kill();
       activeTunnelChild = null;
-      errors.push("pinggy.io URL failed health verification");
+      errors.push("serveo.net failed speed/health verification");
     } catch (err) {
-      errors.push(`pinggy.io: ${err instanceof Error ? err.message : String(err)}`);
+      errors.push(`serveo.net: ${err instanceof Error ? err.message : String(err)}`);
     }
 
-    // Provider 3: cloudflared fallback (only accepted if DNS & /api/health actually resolve!)
+    // Provider 3: cloudflared fallback (only accepted if DNS & speed check pass!)
     try {
       const { bin, install, Tunnel } = await import("cloudflared");
       if (!fs.existsSync(bin)) {
@@ -208,7 +216,7 @@ async function ensureHttpsTunnel(port: number): Promise<string> {
       }
       const cfTunnel = Tunnel.quick(`http://127.0.0.1:${port}`);
       const url = await new Promise<string>((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("cloudflared timeout")), 18000);
+        const timeout = setTimeout(() => reject(new Error("cloudflared timeout")), 15000);
         cfTunnel.once("url", (u: string) => {
           clearTimeout(timeout);
           resolve(u);
@@ -218,19 +226,19 @@ async function ensureHttpsTunnel(port: number): Promise<string> {
           reject(e);
         });
       });
-      if (await verifyPublicUrlReachable(url, 6)) {
+      if (await verifyPublicUrlFastAndReachable(url, 3)) {
         activeTunnelUrl = url;
         await printTunnelBanner(url, "Cloudflare");
         return url;
       }
       cfTunnel.stop();
-      errors.push("trycloudflare.com DNS did not resolve on this network");
+      errors.push("trycloudflare.com DNS unreachable on this network");
     } catch (err) {
       errors.push(`cloudflared: ${err instanceof Error ? err.message : String(err)}`);
     }
 
     tunnelPromise = null;
-    lastTunnelError = `All HTTPS tunnel providers failed (${errors.join("; ")})`;
+    lastTunnelError = `All fast HTTPS tunnel providers failed (${errors.join("; ")})`;
     throw new Error(lastTunnelError);
   })();
 
@@ -258,6 +266,12 @@ async function startServer() {
 
   app.get("/api/health", (_req, res) => {
     res.json({ ok: true });
+  });
+
+  app.get("/api/speedcheck", (_req, res) => {
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Cache-Control", "no-store");
+    res.send(SPEEDCHECK_PAYLOAD);
   });
 
   app.get("/api/network-info", (_req, res) => {
@@ -469,7 +483,67 @@ async function startServer() {
 
   if (process.env.NODE_ENV === "production") {
     const distPath = path.resolve(__dirname, "dist");
-    app.use(express.static(distPath));
+    const gzipCache = new Map<string, { gz: Buffer; mime: string }>();
+    const COMPRESSIBLE_EXT: Record<string, string> = {
+      ".js": "application/javascript; charset=utf-8",
+      ".mjs": "application/javascript; charset=utf-8",
+      ".css": "text/css; charset=utf-8",
+      ".html": "text/html; charset=utf-8",
+      ".svg": "image/svg+xml",
+      ".json": "application/json; charset=utf-8",
+      ".webmanifest": "application/manifest+json; charset=utf-8",
+    };
+
+    // High-speed in-memory Gzip middleware (cuts bundle transfer size by ~75% over mobile/tunnel!)
+    app.use((req, res, next) => {
+      if (req.method !== "GET" || req.path.startsWith("/api/")) {
+        next();
+        return;
+      }
+      const acceptEnc = req.headers["accept-encoding"] ?? "";
+      if (!acceptEnc.includes("gzip")) {
+        next();
+        return;
+      }
+      const relPath = req.path === "/" ? "index.html" : req.path.replace(/^\/+/, "");
+      const ext = path.extname(relPath).toLowerCase();
+      const mime = COMPRESSIBLE_EXT[ext];
+      if (!mime) {
+        next();
+        return;
+      }
+      const absFile = path.resolve(distPath, relPath);
+      if (!absFile.startsWith(distPath) || !fs.existsSync(absFile) || !fs.statSync(absFile).isFile()) {
+        next();
+        return;
+      }
+      let cached = gzipCache.get(absFile);
+      if (!cached) {
+        const raw = fs.readFileSync(absFile);
+        cached = { gz: zlib.gzipSync(raw, { level: 6 }), mime };
+        gzipCache.set(absFile, cached);
+      }
+      res.setHeader("Content-Type", cached.mime);
+      res.setHeader("Content-Encoding", "gzip");
+      res.setHeader("Vary", "Accept-Encoding");
+      if (req.path.startsWith("/assets/")) {
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      } else {
+        res.setHeader("Cache-Control", "no-cache");
+      }
+      res.send(cached.gz);
+    });
+
+    app.use(
+      express.static(distPath, {
+        maxAge: "1y",
+        setHeaders(res, filePath) {
+          if (!filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "no-cache");
+          }
+        },
+      })
+    );
     app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });

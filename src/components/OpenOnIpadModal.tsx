@@ -122,7 +122,11 @@ export const OpenOnIpadModal: React.FC<OpenOnIpadModalProps> = ({
       <div className="w-full max-w-lg max-h-[90vh] overflow-y-auto bg-white dark:bg-[#11161F] border border-[#E2E6EC] dark:border-[#242B38] rounded-2xl shadow-2xl">
         <div className="flex items-center justify-between px-5 py-4 border-b border-[#E2E6EC] dark:border-[#242B38]">
           <div className="flex items-center gap-2.5">
-            <Tablet className="w-4 h-4 text-[#254EDB]" />
+            <img
+              src={`${import.meta.env.BASE_URL}logo-mark.png`}
+              alt="SmartNote"
+              className="w-7 h-7 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+            />
             <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
               Install SmartNote on iPad (No Mac Needed)
             </h2>

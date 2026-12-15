@@ -1,4 +1,4 @@
-import { jsPDF } from "jspdf";
+import type { jsPDF } from "jspdf";
 import { CitationEntry, InkStroke, ResearchNote } from "../types/vault";
 import { extractCitationKeys, formatCitation, noteToObsidianMarkdown } from "./markdown";
 import { adaptInkColor, SKETCH_W, unionBBox } from "./ink";
@@ -114,6 +114,7 @@ export async function exportNoteToPdf(
   note: ResearchNote,
   citations: CitationEntry[]
 ): Promise<void> {
+  const { jsPDF } = await import("jspdf");
   const doc = new jsPDF({ unit: "pt", format: "letter" });
   const pageW = doc.internal.pageSize.getWidth(); // 612
   const pageH = doc.internal.pageSize.getHeight(); // 792

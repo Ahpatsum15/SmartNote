@@ -2,8 +2,6 @@ name: Build Native iPad App (.ipa) — No Mac Required
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main, master]
 
 jobs:
   build-ipa:

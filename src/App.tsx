@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpenCheck,
   FilePlus,
@@ -13,7 +13,6 @@ import {
   Trash2,
   Upload,
 } from "lucide-react";
-import * as pdfjsLib from "pdfjs-dist";
 import {
   CitationEntry,
   DrawingTool,
@@ -54,13 +53,25 @@ import {
 } from "./components/PencilToolbelt";
 import { PencilSettingsModal } from "./components/PencilSettingsModal";
 import { NoteInspector } from "./components/NoteInspector";
-import { GraphView } from "./components/GraphView";
-import { PdfStudioView } from "./components/PdfStudioView";
-import { CitationsView } from "./components/CitationsView";
 import { SemanticSearchModal } from "./components/SemanticSearchModal";
 import { ShareExportModal } from "./components/ShareExportModal";
 import { OpenOnIpadModal, PWAInstallTrigger } from "./components/OpenOnIpadModal";
 import { useOnlineStatus } from "./hooks/usePWAInstall";
+
+// Heavy views are code-split so the first paint on iPad downloads far less JavaScript.
+const GraphView = lazy(() =>
+  import("./components/GraphView").then((m) => ({ default: m.GraphView }))
+);
+const PdfStudioView = lazy(() =>
+  import("./components/PdfStudioView").then((m) => ({ default: m.PdfStudioView }))
+);
+const CitationsView = lazy(() =>
+  import("./components/CitationsView").then((m) => ({ default: m.CitationsView }))
+);
+
+const ViewFallback = () => (
+  <div className="flex-1 flex items-center justify-center text-xs text-slate-400">Loading…</div>
+);
 
 export default function App() {
   const [notes, setNotes] = useState<ResearchNote[]>([]);
@@ -550,6 +561,9 @@ export default function App() {
     try {
       const buffer = await file.arrayBuffer();
       const copy = buffer.slice(0);
+      const pdfjsLib = await import("pdfjs-dist");
+      const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
       const loadingTask = pdfjsLib.getDocument({ data: copy });
       const doc = await loadingTask.promise;
       const numPages = doc.numPages;
@@ -650,9 +664,14 @@ export default function App() {
         <button
           type="button"
           onClick={() => setActiveView("notebook")}
-          className="text-lg font-display font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+          className="flex items-center gap-2 text-lg font-display font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
         >
-          SmartNote
+          <img
+            src={`${import.meta.env.BASE_URL}logo-mark.png`}
+            alt=""
+            className="w-8 h-8 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+          />
+          <span>SmartNote</span>
         </button>
 
         <nav className="flex items-center gap-5 sm:gap-6 overflow-x-auto no-scrollbar">
@@ -963,19 +982,21 @@ export default function App() {
                   {/* Optional iPad Split-View PDF Companion */}
                   {splitPdfOpen && (
                     <div className="h-full overflow-hidden border-t lg:border-t-0 lg:border-l border-[#E2E6EC] dark:border-[#242B38]">
-                      <PdfStudioView
-                        pdfs={pdfs}
-                        activePdfId={activePdfId}
-                        citations={citations}
-                        compact
-                        onSelectPdf={setActivePdfId}
-                        onUploadPdf={handleUploadPdf}
-                        onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
-                        onLinkPdfCitation={handleLinkPdfCitation}
-                        onExtractToNote={handleExtractPdfToNote}
-                        onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
-                        onCloseCompact={() => setSplitPdfOpen(false)}
-                      />
+                      <Suspense fallback={<ViewFallback />}>
+                        <PdfStudioView
+                          pdfs={pdfs}
+                          activePdfId={activePdfId}
+                          citations={citations}
+                          compact
+                          onSelectPdf={setActivePdfId}
+                          onUploadPdf={handleUploadPdf}
+                          onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+                          onLinkPdfCitation={handleLinkPdfCitation}
+                          onExtractToNote={handleExtractPdfToNote}
+                          onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+                          onCloseCompact={() => setSplitPdfOpen(false)}
+                        />
+                      </Suspense>
                     </div>
                   )}
                 </div>
@@ -1016,50 +1037,56 @@ export default function App() {
           ) : null}
         </div>
       ) : activeView === "graph" ? (
-        <GraphView
-          notes={notes}
-          citations={citations}
-          activeNoteId={activeNote?.id ?? ""}
-          onOpenNote={(id) => {
-            setActiveNoteId(id);
-            setActiveView("notebook");
-          }}
-          onCreateNoteByTitle={handleNavigateNoteByTitle}
-        />
+        <Suspense fallback={<ViewFallback />}>
+          <GraphView
+            notes={notes}
+            citations={citations}
+            activeNoteId={activeNote?.id ?? ""}
+            onOpenNote={(id) => {
+              setActiveNoteId(id);
+              setActiveView("notebook");
+            }}
+            onCreateNoteByTitle={handleNavigateNoteByTitle}
+          />
+        </Suspense>
       ) : activeView === "pdf" ? (
-        <PdfStudioView
-          pdfs={pdfs}
-          activePdfId={activePdfId}
-          citations={citations}
-          onSelectPdf={setActivePdfId}
-          onUploadPdf={handleUploadPdf}
-          onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
-          onLinkPdfCitation={handleLinkPdfCitation}
-          onExtractToNote={handleExtractPdfToNote}
-          onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
-        />
+        <Suspense fallback={<ViewFallback />}>
+          <PdfStudioView
+            pdfs={pdfs}
+            activePdfId={activePdfId}
+            citations={citations}
+            onSelectPdf={setActivePdfId}
+            onUploadPdf={handleUploadPdf}
+            onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+            onLinkPdfCitation={handleLinkPdfCitation}
+            onExtractToNote={handleExtractPdfToNote}
+            onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+          />
+        </Suspense>
       ) : (
-        <CitationsView
-          citations={citations}
-          initialSearch={citationSearchFocus}
-          onAddCitation={(entry) => {
-            setCitations((prev) => [entry, ...prev]);
-            void saveCitationToVault(entry);
-            notify(`Added [@${entry.citeKey}] to Citation Library.`);
-          }}
-          onDeleteCitation={(id) => {
-            setCitations((prev) => prev.filter((c) => c.id !== id));
-            void deleteCitationFromVault(id);
-          }}
-          onInsertCiteIntoActiveNote={(citeKey) => {
-            if (!activeNote) return;
-            updateNote(activeNote.id, {
-              content: `${activeNote.content} [@${citeKey}]`,
-            });
-            setActiveView("notebook");
-            notify(`Inserted [@${citeKey}] into "${activeNote.title}".`);
-          }}
-        />
+        <Suspense fallback={<ViewFallback />}>
+          <CitationsView
+            citations={citations}
+            initialSearch={citationSearchFocus}
+            onAddCitation={(entry) => {
+              setCitations((prev) => [entry, ...prev]);
+              void saveCitationToVault(entry);
+              notify(`Added [@${entry.citeKey}] to Citation Library.`);
+            }}
+            onDeleteCitation={(id) => {
+              setCitations((prev) => prev.filter((c) => c.id !== id));
+              void deleteCitationFromVault(id);
+            }}
+            onInsertCiteIntoActiveNote={(citeKey) => {
+              if (!activeNote) return;
+              updateNote(activeNote.id, {
+                content: `${activeNote.content} [@${citeKey}]`,
+              });
+              setActiveView("notebook");
+              notify(`Inserted [@${citeKey}] into "${activeNote.title}".`);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Apple Pencil Pro Squeeze / Contextual Floating Palette */}

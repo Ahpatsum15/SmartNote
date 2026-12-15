@@ -14,14 +14,14 @@ export default defineConfig(() => {
       tailwindcss(),
       VitePWA({
         registerType: 'autoUpdate',
-        includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
+        includeAssets: ['favicon.png', 'logo.png', 'logo-mark.png', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: base,
           name: 'SmartNote Research Notebook',
           short_name: 'SmartNote',
           description: 'Local-first tactile research notebook with paper templates, handwriting OCR, bi-directional Markdown linking, knowledge graph, PDF annotation, and semantic search.',
-          theme_color: '#254EDB',
-          background_color: '#F6F7F9',
+          theme_color: '#F8F7F2',
+          background_color: '#F8F7F2',
           display: 'standalone',
           start_url: base,
           scope: base,
@@ -81,7 +81,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
@@ -107,6 +107,22 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      chunkSizeWarningLimit: 1800,
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('pdfjs-dist')) return 'pdfjs';
+            if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('dompurify')) return 'jspdf';
+            if (id.includes('katex')) return 'katex';
+            if (id.includes('@google/genai')) return 'genai';
+            if (id.includes('react') || id.includes('scheduler')) return 'react';
+            return undefined;
+          },
+        },
       },
     },
     server: {

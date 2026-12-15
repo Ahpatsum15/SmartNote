@@ -1,4 +1,3 @@
-import { jsPDF } from "jspdf";
 import { CitationEntry, InkStroke, PdfDocumentRecord, ResearchNote } from "../types/vault";
 
 // Helper to draw clean vector handwritten diagram strokes on the virtual 1200x1600 page
@@ -238,7 +237,8 @@ Connecting macro-level predictability from [[Neural Scaling Laws & Compute Front
 ];
 
 // Generates a real 2-page sample academic PDF in memory using jsPDF so PDF Studio works immediately
-export function createSampleResearchPdf(): PdfDocumentRecord {
+export async function createSampleResearchPdf(): Promise<PdfDocumentRecord> {
+  const { jsPDF } = await import("jspdf");
   const doc = new jsPDF({ unit: "pt", format: "letter" });
 
   // Page 1
