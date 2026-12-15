@@ -6,7 +6,7 @@ on:
     branches: [main, master]
 
 permissions:
-  contents: read
+  contents: write
   pages: write
   id-token: write
 
@@ -14,12 +14,15 @@ concurrency:
   group: "pages"
   cancel-in-progress: true
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
 jobs:
-  build-and-deploy:
+  publish-gh-pages:
+    name: Build & Publish iPad PWA (gh-pages)
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      build_type: ${{ steps.pages_mode.outputs.build_type }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -36,17 +39,57 @@ jobs:
         run: |
           bun run build
           cp dist/index.html dist/404.html
+          touch dist/.nojekyll
 
-      - name: Configure GitHub Pages
-        uses: actions/configure-pages@v5
+      - name: Publish dist/ to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          enablement: true
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./dist
+          force_orphan: true
 
-      - name: Upload artifact
+      - name: Detect GitHub Pages source mode
+        id: pages_mode
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BUILD_TYPE=$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq '.build_type' 2>/dev/null || echo "none")
+          echo "Detected Pages build_type: ${BUILD_TYPE}"
+          echo "build_type=${BUILD_TYPE}" >> "$GITHUB_OUTPUT"
+
+      - name: Configure & upload artifact (when Pages source is GitHub Actions)
+        if: steps.pages_mode.outputs.build_type == 'workflow'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact (when Pages source is GitHub Actions)
+        if: steps.pages_mode.outputs.build_type == 'workflow'
         uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
 
+      - name: Print Live iPad URL Summary
+        run: |
+          OWNER_LOWER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          PAGE_URL="https://${OWNER_LOWER}.github.io/${{ github.event.repository.name }}/"
+          {
+            echo "### SmartNote iPad Web App Built & Published"
+            echo "- **Live URL:** [${PAGE_URL}](${PAGE_URL})"
+            echo "- **Published branch:** \`gh-pages\`"
+            if [ "${{ steps.pages_mode.outputs.build_type }}" = "none" ]; then
+              echo ""
+              echo "> **One-time GitHub Setting (5 seconds):** Open **Settings → Pages** in this repository and select **Branch: \`gh-pages\` → Save** (or **Source: GitHub Actions**). GitHub's security policy blocks \`GITHUB_TOKEN\` from turning Pages on for the very first time without that one click."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy-actions-pages:
+    name: Deploy to GitHub Pages Environment
+    needs: publish-gh-pages
+    if: needs.publish-gh-pages.outputs.build_type == 'workflow'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4

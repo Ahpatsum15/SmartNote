@@ -36,10 +36,9 @@ We built a **speed-verified, Gzip-compressed HTTPS tunnel** (`srv.us` / `serveo.
 
 Want a permanent `https://<your-username>.github.io/<repo>/` address so you never have to run your Linux PC at all?
 
-1. Push this repository to GitHub (public or private with Pages).
-2. On GitHub, go to **Settings → Pages** and set **Source** to **GitHub Actions**.
-3. The included workflow [`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) automatically builds and publishes SmartNote over HTTPS.
-4. Open your GitHub Pages URL in iPad Safari → **Share → Add to Home Screen**.
+1. Push this repository to GitHub. The workflow [`.github/workflows/deploy-pages.yml`](./.github/workflows/deploy-pages.yml) automatically builds SmartNote and publishes it to the **`gh-pages`** branch (and supports **GitHub Actions** Pages mode too).
+2. **One-time 5-second GitHub toggle:** On GitHub, open **https://github.com/Ahpatsum15/SmartNote/settings/pages** and set **Source: Deploy from a branch → Branch: `gh-pages` (`/ (root)`) → Save** *(or set **Source: GitHub Actions**)*—GitHub blocks automated tokens from turning Pages on for the very first time without this single click.
+3. Open `https://ahpatsum15.github.io/SmartNote/` in iPad Safari → **Share → Add to Home Screen**.
 
 ---
 

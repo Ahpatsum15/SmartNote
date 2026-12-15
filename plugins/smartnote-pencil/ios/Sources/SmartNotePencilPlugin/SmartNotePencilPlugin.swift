@@ -55,19 +55,21 @@ public class SmartNotePencilPlugin: CAPPlugin, CAPBridgedPlugin, UIPencilInterac
     // MARK: - JS API
 
     @objc func getInfo(_ call: CAPPluginCall) {
-        var info: [String: Any] = [
-            "available": true,
-            "preferredTapAction": Self.actionName(UIPencilInteraction.preferredTapAction.rawValue),
-            "prefersPencilOnlyDrawing": UIPencilInteraction.prefersPencilOnlyDrawing
-        ]
-        if #available(iOS 17.5, *) {
-            info["preferredSqueezeAction"] = Self.actionName(UIPencilInteraction.preferredSqueezeAction.rawValue)
-            info["prefersHoverToolPreview"] = UIPencilInteraction.prefersHoverToolPreview
-        } else {
-            info["preferredSqueezeAction"] = "ignore"
-            info["prefersHoverToolPreview"] = false
+        DispatchQueue.main.async {
+            var info: [String: Any] = [
+                "available": true,
+                "preferredTapAction": Self.actionName(UIPencilInteraction.preferredTapAction.rawValue),
+                "prefersPencilOnlyDrawing": UIPencilInteraction.prefersPencilOnlyDrawing
+            ]
+            if #available(iOS 17.5, *) {
+                info["preferredSqueezeAction"] = Self.actionName(UIPencilInteraction.preferredSqueezeAction.rawValue)
+                info["prefersHoverToolPreview"] = UIPencilInteraction.prefersHoverToolPreview
+            } else {
+                info["preferredSqueezeAction"] = "ignore"
+                info["prefersHoverToolPreview"] = false
+            }
+            call.resolve(info)
         }
-        call.resolve(info)
     }
 
     @objc func setEnabled(_ call: CAPPluginCall) {

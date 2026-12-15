@@ -2,19 +2,26 @@ name: Build Native iPad App (.ipa) — No Mac Required
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main, master]
+
+env:
+  CAP_TELEMETRY_DISABLED: "1"
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
   build-ipa:
     name: Build SmartNote-iPad.ipa on macOS Cloud Runner
-    runs-on: macos-15
+    # macos-15-intel has Xcode 16.4 pre-installed and avoids the long arm64 free-tier queue
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
+      - name: Setup Node.js 24 (required by @capacitor/cli v9)
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -34,17 +41,24 @@ jobs:
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination "generic/platform=iOS" \
             -derivedDataPath ios/build \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
-            clean build
+            build
 
-      - name: Package Payload into SmartNote-iPad.ipa
+      - name: Ad-hoc sign & package Payload into SmartNote-iPad.ipa
         run: |
+          APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
+          test -d "$APP_PATH"
           mkdir -p ipa_out/Payload
-          cp -R ios/build/Build/Products/Release-iphoneos/App.app ipa_out/Payload/App.app
+          cp -R "$APP_PATH" ipa_out/Payload/App.app
+          codesign --force --deep --sign - ipa_out/Payload/App.app || true
           cd ipa_out
           zip -qry ../SmartNote-iPad.ipa Payload
 
