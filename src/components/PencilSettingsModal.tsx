@@ -1,8 +1,6 @@
-import React, { useRef, useState } from "react";
+import React, { useRef } from "react";
 import {
-  Check,
   Download,
-  KeyRound,
   PenTool,
   Sparkles,
   Upload,
@@ -15,8 +13,8 @@ import {
   type NativePencilInfo,
   type PencilSettings,
 } from "../lib/pencil";
-import { loadAiConfig, saveAiConfig, type RuntimeAiConfig } from "../lib/aiClient";
 import { exportOrShareFile } from "../lib/fileExport";
+import { AiProviderConfigForm } from "./AiProviderModal";
 
 interface PencilSettingsModalProps {
   isOpen: boolean;
@@ -55,21 +53,12 @@ export const PencilSettingsModal: React.FC<PencilSettingsModalProps> = ({
   onClose,
   onNotify,
 }) => {
-  const [aiCfg, setAiCfg] = useState<RuntimeAiConfig>(() => loadAiConfig());
-  const [savedKeyNotice, setSavedKeyNotice] = useState(false);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
   const updateField = <K extends keyof PencilSettings>(key: K, val: PencilSettings[K]) => {
     onChangeSettings({ ...settings, [key]: val });
-  };
-
-  const handleSaveAi = () => {
-    saveAiConfig(aiCfg);
-    setSavedKeyNotice(true);
-    setTimeout(() => setSavedKeyNotice(false), 1800);
-    onNotify("Saved iPad AI & server configuration.");
   };
 
   const handleExportBackup = async () => {
@@ -266,49 +255,21 @@ export const PencilSettingsModal: React.FC<PencilSettingsModalProps> = ({
             ))}
           </section>
 
-          {/* 3. Standalone iPad Gemini Key & Server Config */}
+          {/* 3. Multi-Provider iPad AI Key & Server Config */}
           <section className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-[#254EDB]" />
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-                Standalone iPad AI (OCR → LaTeX &amp; Semantic Search)
+                AI Provider Key (PDF Tutor, OCR → LaTeX &amp; Search)
               </h3>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              When installed natively on your iPad, enter a Gemini API key to run Handwriting →
-              LaTeX OCR and Semantic Vector Search directly on-device (stored only on this iPad).
-              DOI &amp; arXiv lookups work automatically without a key.
+              Choose Gemini, OpenAI, Claude, or OpenRouter to run Whole-PDF Area Q&amp;A and
+              Handwriting → LaTeX OCR directly on your iPad (stored locally on this device).
             </p>
-
-            <div className="space-y-2">
-              <div className="relative">
-                <KeyRound className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  value={aiCfg.geminiApiKey}
-                  onChange={(e) => setAiCfg((c) => ({ ...c, geminiApiKey: e.target.value }))}
-                  placeholder="Gemini API Key (AIza...) — optional if using desktop server"
-                  className="w-full h-9 pl-8 pr-3 rounded-lg text-xs font-mono bg-[#F6F7F9] dark:bg-[#161B24] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 outline-none focus:border-[#254EDB]"
-                />
-              </div>
-
-              <input
-                type="url"
-                value={aiCfg.serverBaseUrl}
-                onChange={(e) => setAiCfg((c) => ({ ...c, serverBaseUrl: e.target.value }))}
-                placeholder="Optional Desktop Server URL (e.g. http://192.168.1.10:3000)"
-                className="w-full h-9 px-3 rounded-lg text-xs font-mono bg-[#F6F7F9] dark:bg-[#161B24] border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-100 outline-none focus:border-[#254EDB]"
-              />
-
-              <button
-                type="button"
-                onClick={handleSaveAi}
-                className="min-h-[36px] px-3.5 rounded-lg bg-[#254EDB] text-white text-xs font-medium hover:bg-[#1E40AF] flex items-center gap-1.5"
-              >
-                {savedKeyNotice ? <Check className="w-3.5 h-3.5" /> : null}
-                <span>{savedKeyNotice ? "Saved on iPad" : "Save AI Settings"}</span>
-              </button>
-            </div>
+            <AiProviderConfigForm
+              onSaved={(cfg) => onNotify(`Saved ${cfg.provider.toUpperCase()} AI configuration.`)}
+            />
           </section>
 
           {/* 4. Local Research Vault Backup */}

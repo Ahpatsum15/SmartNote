@@ -321,16 +321,16 @@ export function detectScratchOut(points: InkPoint[], strokes: InkStroke[]): Set<
   const w = maxX - minX;
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
-  if (diag < 12 || diag > 520) return null;
+  if (diag < 26 || diag > 520) return null;
   const len = pathLength(points);
-  if (len / diag < 3) return null;
+  if (len / diag < 3.4) return null;
 
   // Count direction reversals along the dominant axis (with hysteresis).
   const horizontal = w >= h;
   let reversals = 0;
   let dir = 0;
   let anchor = horizontal ? points[0].x : points[0].y;
-  const hysteresis = Math.max(4, (horizontal ? w : h) * 0.2);
+  const hysteresis = Math.max(5, (horizontal ? w : h) * 0.22);
   for (const p of points) {
     const v = horizontal ? p.x : p.y;
     const delta = v - anchor;
@@ -340,7 +340,7 @@ export function detectScratchOut(points: InkPoint[], strokes: InkStroke[]): Set<
     dir = nd;
     anchor = v;
   }
-  if (reversals < 4) return null;
+  if (reversals < 5) return null;
 
   const scribbleBox = { minX, minY, maxX, maxY };
   const hits = new Set<string>();
@@ -415,9 +415,9 @@ export type RecognizedShape = "line" | "circle" | "ellipse" | "rectangle" | "pol
 
 /** Recognises a hand-drawn shape and returns clean geometry for it. */
 export function recognizeShape(points: InkPoint[]): { kind: RecognizedShape; points: InkPoint[] } | null {
-  if (points.length < 6) return null;
+  if (points.length < 8) return null;
   const len = pathLength(points);
-  if (len < 40) return null;
+  if (len < 55) return null;
   const first = points[0];
   const last = points[points.length - 1];
   const chord = Math.hypot(last.x - first.x, last.y - first.y);
@@ -436,6 +436,7 @@ export function recognizeShape(points: InkPoint[]): { kind: RecognizedShape; poi
   const w = maxX - minX;
   const h = maxY - minY;
   const diag = Math.hypot(w, h);
+  if (diag < 42) return null;
 
   // Straight line
   if (chord / len > 0.9) {

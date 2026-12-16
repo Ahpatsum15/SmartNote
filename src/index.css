@@ -34,6 +34,22 @@
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
+/* Global document selection lock while Apple Pencil is actively writing */
+.is-pen-active,
+.is-pen-active * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+.is-pen-active input,
+.is-pen-active textarea {
+  -webkit-user-select: text !important;
+  user-select: text !important;
 }
 
 .no-scrollbar::-webkit-scrollbar {

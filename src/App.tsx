@@ -3,6 +3,7 @@ import {
   BookOpenCheck,
   FilePlus,
   FolderOpen,
+  Maximize2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -82,6 +83,7 @@ export default function App() {
   const [activePdfId, setActivePdfId] = useState<string>("");
   const [citationSearchFocus, setCitationSearchFocus] = useState<string>("");
   const [splitPdfOpen, setSplitPdfOpen] = useState<boolean>(false);
+  const [isNoteFullScreen, setIsNoteFullScreen] = useState<boolean>(false);
 
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
@@ -324,17 +326,49 @@ export default function App() {
     }
   }, [isDark]);
 
-  // Global Cmd/Ctrl + K search shortcut
+  // Global Cmd/Ctrl + K search shortcut & Cmd/Ctrl + Shift + F / Esc Full Screen shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         setIsSearchOpen(true);
+        return;
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "f" &&
+        activeView === "notebook"
+      ) {
+        e.preventDefault();
+        setIsNoteFullScreen((f) => !f);
+        return;
+      }
+      if (
+        e.key === "Escape" &&
+        isNoteFullScreen &&
+        !isSearchOpen &&
+        !isShareOpen &&
+        !isIpadModalOpen &&
+        !isPencilSettingsOpen
+      ) {
+        const tag = document.activeElement?.tagName;
+        if (tag !== "TEXTAREA" && tag !== "INPUT") {
+          e.preventDefault();
+          setIsNoteFullScreen(false);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [
+    activeView,
+    isIpadModalOpen,
+    isNoteFullScreen,
+    isPencilSettingsOpen,
+    isSearchOpen,
+    isShareOpen,
+  ]);
 
   // Load local-first IndexedDB vault
   useEffect(() => {
@@ -642,6 +676,18 @@ export default function App() {
     [activeNote, notify, updateNote]
   );
 
+  const handleAppendMarkdownToActiveNote = useCallback(
+    (markdownBlock: string, page: number) => {
+      if (!activeNote) return;
+      const base = activeNote.content.trimEnd();
+      updateNote(activeNote.id, {
+        content: base ? `${base}\n\n${markdownBlock.trim()}` : markdownBlock.trim(),
+      });
+      notify(`Saved p. ${page} AI explanation into "${activeNote.title}".`);
+    },
+    [activeNote, notify, updateNote]
+  );
+
   const handleSaveEmbeddings = (
     updates: Array<{ id: string; embedding: number[]; hash: string }>
   ) => {
@@ -659,7 +705,8 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117] text-[#111827] dark:text-[#F1F5F9] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      {/* Top Navigation Bar */}
+      {/* Top Navigation Bar (hidden during Full Screen Note Focus Mode) */}
+      {!(isNoteFullScreen && activeView === "notebook") && (
       <header className="h-13 shrink-0 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
         <button
           type="button"
@@ -709,6 +756,7 @@ export default function App() {
           </button>
         </div>
       </header>
+      )}
 
       {/* Main Content Viewport */}
       {isLoadingVault ? (
@@ -718,7 +766,7 @@ export default function App() {
       ) : activeView === "notebook" ? (
         <div className="relative flex-1 flex overflow-hidden">
           {/* Backdrop for iPad slide-over sidebar */}
-          {sidebarOpen && (
+          {sidebarOpen && !isNoteFullScreen && (
             <div
               onClick={() => setSidebarOpen(false)}
               className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden"
@@ -726,7 +774,7 @@ export default function App() {
           )}
 
           {/* Left Vault Sidebar */}
-          {sidebarOpen && (
+          {sidebarOpen && !isNoteFullScreen && (
             <aside className="fixed inset-y-0 left-0 z-40 w-72 shadow-2xl lg:static lg:w-64 lg:shadow-none shrink-0 border-r border-[#E2E6EC] dark:border-[#242B38] bg-white dark:bg-[#11161F] flex flex-col pt-[env(safe-area-inset-top)] lg:pt-0">
               <div className="p-3 space-y-2 border-b border-[#E2E6EC] dark:border-[#242B38]">
                 <button
@@ -857,7 +905,8 @@ export default function App() {
           {/* Main Unified Bear Note + Optional Side-by-Side PDF Reference Reader */}
           {activeNote ? (
             <div className="flex-1 flex flex-col overflow-hidden">
-              {/* Sub-Toolbar: Sidebar Toggle, Paper Quick Selectors, Split PDF Companion & Inspector */}
+              {/* Sub-Toolbar: Sidebar Toggle, Paper Quick Selectors, Split PDF Companion, Full Screen & Inspector */}
+              {!isNoteFullScreen && (
               <div className="px-3 sm:px-4 py-1.5 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38] flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 min-w-0">
                   <button
@@ -932,6 +981,16 @@ export default function App() {
 
                   <button
                     type="button"
+                    onClick={() => setIsNoteFullScreen(true)}
+                    title="Full Screen Focus Mode (⌘⇧F)"
+                    className="min-h-[34px] px-2.5 rounded-lg text-xs font-medium flex items-center gap-1.5 border border-[#E2E6EC] dark:border-[#2C3444] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"
+                  >
+                    <Maximize2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Full Screen</span>
+                  </button>
+
+                  <button
+                    type="button"
                     onClick={() => setInspectorOpen(true)}
                     title="Paper Layout, Tags, OCR & Backlinks"
                     className="min-h-[34px] min-w-[34px] flex items-center justify-center rounded-lg border border-[#E2E6EC] dark:border-[#2C3444] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 xl:hidden"
@@ -940,6 +999,7 @@ export default function App() {
                   </button>
                 </div>
               </div>
+              )}
 
               <div className="flex-1 flex overflow-hidden">
                 <div
@@ -960,6 +1020,8 @@ export default function App() {
                       pencilDetected={pencilDetected}
                       pencilSettings={pencilSettings}
                       isOcrRunning={isOcrRunning}
+                      isFullScreen={isNoteFullScreen}
+                      onToggleFullScreen={() => setIsNoteFullScreen((f) => !f)}
                       activeSketch={activeSketch}
                       onActivateSketch={setActiveSketch}
                       onSelectTool={selectToolWithHistory}
@@ -994,6 +1056,7 @@ export default function App() {
                           onLinkPdfCitation={handleLinkPdfCitation}
                           onExtractToNote={handleExtractPdfToNote}
                           onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+                          onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
                           onCloseCompact={() => setSplitPdfOpen(false)}
                         />
                       </Suspense>
@@ -1001,6 +1064,7 @@ export default function App() {
                   )}
                 </div>
 
+                {!isNoteFullScreen && (
                 <NoteInspector
                   note={activeNote}
                   allNotes={notes}
@@ -1032,6 +1096,7 @@ export default function App() {
                   isDrawerOpen={inspectorOpen}
                   onCloseDrawer={() => setInspectorOpen(false)}
                 />
+                )}
               </div>
             </div>
           ) : null}
@@ -1061,6 +1126,7 @@ export default function App() {
             onLinkPdfCitation={handleLinkPdfCitation}
             onExtractToNote={handleExtractPdfToNote}
             onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+            onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
           />
         </Suspense>
       ) : (

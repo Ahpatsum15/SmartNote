@@ -479,6 +479,59 @@ async function startServer() {
     }
   });
 
+  // 5. Context-Aware PDF Area Q&A (Vision Crop + Whole-Document Context)
+  app.post("/api/pdf-ask", async (req, res) => {
+    try {
+      const { systemPrompt, userPrompt, imageBase64, history = [] } = req.body ?? {};
+      if (!userPrompt || typeof userPrompt !== "string") {
+        res.status(400).json({ error: "userPrompt is required." });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      const contents: Array<{
+        role: "user" | "model";
+        parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>;
+      }> = [];
+
+      if (Array.isArray(history)) {
+        for (const h of history) {
+          if (h && typeof h.content === "string") {
+            contents.push({
+              role: h.role === "assistant" ? "model" : "user",
+              parts: [{ text: h.content }],
+            });
+          }
+        }
+      }
+
+      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
+      if (typeof imageBase64 === "string" && imageBase64.length > 10) {
+        const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, "");
+        parts.push({ inlineData: { mimeType: "image/png", data: cleanBase64 } });
+      }
+      parts.push({ text: userPrompt });
+      contents.push({ role: "user", parts });
+
+      const response = await ai.models.generateContent({
+        model: "gemini-4-hydrogen",
+        contents,
+        config: {
+          ...(typeof systemPrompt === "string" && systemPrompt
+            ? { systemInstruction: systemPrompt }
+            : {}),
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+
+      res.json({ answer: (response.text ?? "").trim() });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "PDF AI Tutor failed.";
+      console.error("PDF Ask error:", err);
+      res.status(500).json({ error: message });
+    }
+  });
+
   const httpServer = http.createServer(app);
 
   if (process.env.NODE_ENV === "production") {

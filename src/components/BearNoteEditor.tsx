@@ -3,12 +3,15 @@ import {
   Bold,
   BookOpen,
   CheckSquare,
+  ChevronDown,
+  ChevronUp,
   Code2,
   Edit3,
   Eye,
   Heading2,
   Italic,
   Link2,
+  Minimize2,
   PenTool,
   Plus,
   Quote,
@@ -44,6 +47,8 @@ interface BearNoteEditorProps {
   pencilDetected: boolean;
   pencilSettings: PencilSettings;
   isOcrRunning: boolean;
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
   activeSketch: ActiveSketchController | null;
   onActivateSketch: (ctrl: ActiveSketchController | null) => void;
   onSelectTool: (tool: DrawingTool) => void;
@@ -167,6 +172,8 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
   pencilDetected,
   pencilSettings,
   isOcrRunning,
+  isFullScreen = false,
+  onToggleFullScreen,
   activeSketch,
   onActivateSketch,
   onSelectTool,
@@ -185,6 +192,7 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
   const [editingSegmentId, setEditingSegmentId] = useState<string | null>(null);
   const [editingDraft, setEditingDraft] = useState<string>("");
   const [showMathRibbon, setShowMathRibbon] = useState(false);
+  const [hideFormatBarInFull, setHideFormatBarInFull] = useState(false);
 
   const [autocompleteMode, setAutocompleteMode] = useState<"wikilink" | "citation" | null>(null);
   const [autocompleteQuery, setAutocompleteQuery] = useState("");
@@ -262,6 +270,10 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
   }, [editingDraft, editingSegmentId, replaceLineRange, segments]);
 
   const beginEditSegment = (seg: Extract<DocSegment, { kind: "markdown" }>) => {
+    // Prevent accidental palm touches while writing with Apple Pencil from popping open raw textareas
+    if (document.documentElement.classList.contains("is-pen-active")) {
+      return;
+    }
     if (editingSegmentId && editingSegmentId !== seg.id) {
       commitActiveBlock();
     }
@@ -283,7 +295,7 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
       const sketchId = newId("sk");
       const newSketch: SketchBlockData = {
         id: sketchId,
-        height: 280,
+        height: 360,
         strokes: [],
         createdAt: Date.now(),
       };
@@ -916,6 +928,8 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
         pencilDetected={pencilDetected}
         activeSketch={activeSketch}
         isOcrRunning={isOcrRunning}
+        isFullScreen={isFullScreen}
+        onToggleFullScreen={onToggleFullScreen}
         onSelectTool={onSelectTool}
         onSelectColor={onSelectColor}
         onSelectWidth={onSelectWidth}
@@ -924,7 +938,8 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
         onOpenPencilSettings={onOpenPencilSettings}
       />
 
-      {/* Slim Bear Markdown & iPad Research Math Bar */}
+      {/* Slim Bear Markdown & iPad Research Math Bar (collapsible in Full Screen mode) */}
+      {(!isFullScreen || !hideFormatBarInFull) && (
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-1 bg-[#F8FAFC] dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
         <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
           <button
@@ -1068,8 +1083,44 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
               </>
             )}
           </button>
+
+          {isFullScreen && (
+            <button
+              type="button"
+              onClick={() => setHideFormatBarInFull(true)}
+              title="Hide formatting bar for maximum paper area"
+              className="min-h-[32px] px-2 rounded-md text-xs text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 flex items-center gap-1"
+            >
+              <ChevronUp className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Pure Paper</span>
+            </button>
+          )}
         </div>
       </div>
+      )}
+
+      {isFullScreen && hideFormatBarInFull && (
+        <div className="fixed bottom-4 right-4 z-30 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setHideFormatBarInFull(false)}
+            className="px-2.5 py-1.5 rounded-full text-xs font-medium bg-white/90 dark:bg-[#181E29]/90 backdrop-blur-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 shadow-md flex items-center gap-1"
+          >
+            <ChevronDown className="w-3.5 h-3.5" />
+            <span>Format Bar</span>
+          </button>
+          {onToggleFullScreen && (
+            <button
+              type="button"
+              onClick={onToggleFullScreen}
+              className="px-3 py-1.5 rounded-full text-xs font-semibold bg-slate-900/90 dark:bg-slate-100/90 backdrop-blur-md text-white dark:text-slate-900 shadow-md flex items-center gap-1.5"
+            >
+              <Minimize2 className="w-3.5 h-3.5" />
+              <span>Exit Full Screen</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Collapsible iPad Virtual-Keyboard Math Symbol Ribbon */}
       {showMathRibbon && (
@@ -1091,14 +1142,25 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
       )}
 
       {/* Scrollable Single Unified Bear Paper Sheet */}
-      <div className="relative flex-1 overflow-y-auto px-2 sm:px-6 py-4 sm:py-7">
+      <div
+        className={`relative flex-1 overflow-y-auto ${
+          isFullScreen ? "px-2 sm:px-8 py-3 sm:py-6" : "px-2 sm:px-6 py-4 sm:py-7"
+        }`}
+      >
         <article
+          onContextMenu={(e) => {
+            if (document.documentElement.classList.contains("is-pen-active")) {
+              e.preventDefault();
+            }
+          }}
           style={{
             ...paperBgStyle,
             color: palette.text,
             borderColor: palette.border,
           }}
-          className="relative mx-auto w-full max-w-[840px] min-h-full rounded-2xl shadow-sm border px-5 sm:px-12 py-7 sm:py-10 transition-colors"
+          className={`relative mx-auto w-full ${
+            isFullScreen ? "max-w-[1040px]" : "max-w-[840px]"
+          } min-h-full rounded-2xl shadow-sm border px-5 sm:px-12 py-7 sm:py-10 transition-colors`}
         >
           {/* Optional Lined / Cornell Left Margin Rule */}
           {(note.paperTemplate === "lined" || note.paperTemplate === "cornell") &&
@@ -1272,7 +1334,12 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
                   }
 
                   return (
-                    <div key={seg.id} className="group/block relative">
+                    <div
+                      key={seg.id}
+                      className={`group/block relative ${
+                        palmRejection || pencilDetected ? "select-none" : ""
+                      }`}
+                    >
                       <div
                         onClick={() => beginEditSegment(seg)}
                         className="rounded-lg px-2 -mx-2 py-0.5 cursor-text transition-colors hover:bg-black/[0.025] dark:hover:bg-white/[0.03]"
@@ -1306,11 +1373,14 @@ export const BearNoteEditor: React.FC<BearNoteEditorProps> = ({
                     }
                   }}
                   onClick={() => {
+                    if (document.documentElement.classList.contains("is-pen-active")) {
+                      return;
+                    }
                     if (!editingSegmentId) {
                       appendNewTextParagraph();
                     }
                   }}
-                  className="mt-4 min-h-[130px] rounded-xl border border-dashed flex flex-col items-center justify-center gap-2 cursor-text transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.02]"
+                  className="mt-4 min-h-[130px] select-none rounded-xl border border-dashed flex flex-col items-center justify-center gap-2 cursor-text transition-colors hover:bg-black/[0.015] dark:hover:bg-white/[0.02]"
                   style={{ borderColor: palette.border }}
                 >
                   <div

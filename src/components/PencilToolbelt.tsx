@@ -4,6 +4,8 @@ import {
   Hand,
   Highlighter,
   Lasso,
+  Maximize2,
+  Minimize2,
   PenTool,
   Pencil,
   PlusSquare,
@@ -34,6 +36,8 @@ interface PencilToolbeltProps {
   pencilDetected: boolean;
   activeSketch: ActiveSketchController | null;
   isOcrRunning: boolean;
+  isFullScreen?: boolean;
+  onToggleFullScreen?: () => void;
   onSelectTool: (tool: DrawingTool) => void;
   onSelectColor: (color: string) => void;
   onSelectWidth: (width: number) => void;
@@ -94,6 +98,8 @@ export const PencilToolbelt: React.FC<PencilToolbeltProps> = ({
   pencilDetected,
   activeSketch,
   isOcrRunning,
+  isFullScreen = false,
+  onToggleFullScreen,
   onSelectTool,
   onSelectColor,
   onSelectWidth,
@@ -249,6 +255,35 @@ export const PencilToolbelt: React.FC<PencilToolbeltProps> = ({
         >
           <Settings2 className="w-4 h-4" />
         </button>
+
+        {onToggleFullScreen && (
+          <button
+            type="button"
+            onClick={onToggleFullScreen}
+            title={
+              isFullScreen
+                ? "Exit Full Screen Note Mode (Esc)"
+                : "Enter Full Screen Distraction-Free Note Mode"
+            }
+            className={`min-h-[38px] px-2.5 flex items-center justify-center gap-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              isFullScreen
+                ? "bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs"
+                : "text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+            }`}
+          >
+            {isFullScreen ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Exit Full</span>
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-3.5 h-3.5" />
+                <span className="hidden xl:inline">Full Screen</span>
+              </>
+            )}
+          </button>
+        )}
       </div>
     </div>
   );

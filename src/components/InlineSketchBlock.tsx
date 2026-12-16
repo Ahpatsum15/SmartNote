@@ -3,6 +3,7 @@ import {
   Copy,
   GripHorizontal,
   Loader2,
+  Plus,
   ScanText,
   Trash2,
 } from "lucide-react";
@@ -139,6 +140,8 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
 
   const activePointerIdRef = useRef<number | null>(null);
   const rafIdRef = useRef<number | null>(null);
+  const lastPenTimeRef = useRef<number>(0);
+  const penUnlockTimerRef = useRef<number | null>(null);
 
   /* ---------------------------------------------------------------------- */
   /* Canvas sizing & Dual-layer rendering                                   */
@@ -449,6 +452,29 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
     if (isActive) notifyActive();
   }, [isActive, notifyActive]);
 
+  // Keep latest callbacks in a ref so the 240Hz native pointer/touch listeners bind ONCE
+  // on mount and NEVER tear down / re-bind between consecutive Apple Pencil strokes.
+  const actionsRef = useRef({
+    commitStrokes,
+    handleUndo,
+    handleRedo,
+    notifyActive,
+    onDetectedApplePencil,
+    onGestureNotice,
+    paintStaticLayer,
+    scheduleWetPaint,
+  });
+  actionsRef.current = {
+    commitStrokes,
+    handleUndo,
+    handleRedo,
+    notifyActive,
+    onDetectedApplePencil,
+    onGestureNotice,
+    paintStaticLayer,
+    scheduleWetPaint,
+  };
+
   /* ---------------------------------------------------------------------- */
   /* Native 240Hz Pointer & Multi-Touch Gesture Engine                      */
   /* ---------------------------------------------------------------------- */
@@ -457,6 +483,50 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
     const canvas = wetCanvasRef.current;
     const container = containerRef.current;
     if (!canvas || !container) return;
+
+    const findScrollParent = (el: HTMLElement | null): HTMLElement | null => {
+      let cur = el?.parentElement ?? null;
+      while (cur) {
+        const style = window.getComputedStyle(cur);
+        if (/(auto|scroll)/.test(style.overflowY) && cur.scrollHeight > cur.clientHeight) {
+          return cur;
+        }
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+
+    const lockDocumentSelection = () => {
+      lastPenTimeRef.current = performance.now();
+      if (penUnlockTimerRef.current !== null) {
+        window.clearTimeout(penUnlockTimerRef.current);
+        penUnlockTimerRef.current = null;
+      }
+      document.documentElement.classList.add("is-pen-active");
+      const activeEl = document.activeElement;
+      if (
+        activeEl &&
+        activeEl.tagName !== "INPUT" &&
+        activeEl.tagName !== "TEXTAREA"
+      ) {
+        window.getSelection()?.removeAllRanges();
+      } else if (!activeEl || activeEl === document.body) {
+        window.getSelection()?.removeAllRanges();
+      }
+    };
+
+    const scheduleUnlockDocumentSelection = () => {
+      lastPenTimeRef.current = performance.now();
+      if (penUnlockTimerRef.current !== null) {
+        window.clearTimeout(penUnlockTimerRef.current);
+      }
+      penUnlockTimerRef.current = window.setTimeout(() => {
+        penUnlockTimerRef.current = null;
+        if (activePointerIdRef.current === null) {
+          document.documentElement.classList.remove("is-pen-active");
+        }
+      }, 950);
+    };
 
     const clearHoldTimer = () => {
       if (holdTimerRef.current !== null) {
@@ -481,7 +551,7 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
       holdAnchorRef.current = latestPt;
       holdTimerRef.current = window.setTimeout(() => {
         const active = activeStrokeRef.current;
-        if (!active || active.points.length < 7) return;
+        if (!active || active.points.length < 10) return;
         const snapped = recognizeShape(active.points);
         if (snapped) {
           activeStrokeRef.current = {
@@ -491,10 +561,10 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
           };
           predictedPointsRef.current = [];
           shapeSnappedRef.current = true;
-          scheduleWetPaint();
-          onGestureNotice(`Snapped to ${snapped.kind}`);
+          actionsRef.current.scheduleWetPaint();
+          actionsRef.current.onGestureNotice(`Snapped to ${snapped.kind}`);
         }
-      }, 420);
+      }, 560);
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -502,18 +572,38 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
 
       const isPen = e.pointerType === "pen";
       if (isPen) {
-        onDetectedApplePencil();
+        lockDocumentSelection();
+        actionsRef.current.onDetectedApplePencil();
       }
 
-      // Palm rejection: ignore finger/palm touches so 1-finger touch scrolls the Bear paper!
+      // Palm rejection: ignore finger/palm touches on pointer track (handled safely by touch engine)
       if (!isPen && e.pointerType === "touch" && stateRef.current.palmRejection) {
+        if (
+          activePointerIdRef.current !== null ||
+          performance.now() - lastPenTimeRef.current < 850
+        ) {
+          e.preventDefault();
+        }
         return;
       }
 
-      // Ignore secondary pointers while a stroke is already in progress
-      if (activePointerIdRef.current !== null) return;
+      // If an orphaned pointer was stuck without pointerup, recover cleanly when Apple Pencil touches down
+      if (activePointerIdRef.current !== null && activePointerIdRef.current !== e.pointerId) {
+        if (!isPen) {
+          e.preventDefault();
+          return;
+        }
+        // Commit any previous half-finished pen stroke rather than dropping the new stroke!
+        if (activeStrokeRef.current && activeStrokeRef.current.points.length > 0) {
+          const prevCompleted = activeStrokeRef.current;
+          activeStrokeRef.current = null;
+          actionsRef.current.commitStrokes([...stateRef.current.sketch.strokes, prevCompleted]);
+        }
+        activePointerIdRef.current = null;
+      }
 
       e.preventDefault();
+      e.stopPropagation();
       try {
         canvas.setPointerCapture(e.pointerId);
       } catch {
@@ -525,7 +615,7 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
       activePointerIdRef.current = e.pointerId;
       hoverCursorRef.current = null;
 
-      notifyActive();
+      actionsRef.current.notifyActive();
 
       const pt = toVirtual(e.clientX, e.clientY, e.pressure, isPen);
       const { tool: curTool, color: curColor, strokeWidth: curWidth, sketch: sk, selectedIds: sel } =
@@ -546,13 +636,12 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
             hitAny = true;
           }
         }
-        if (hitAny) paintStaticLayer();
-        scheduleWetPaint();
+        if (hitAny) actionsRef.current.paintStaticLayer();
+        actionsRef.current.scheduleWetPaint();
         return;
       }
 
       if (curTool === "lasso") {
-        // Check if tapping inside current lasso bounding box -> drag selection!
         if (sel.size > 0) {
           const selStrokes = sk.strokes.filter((s) => sel.has(s.id));
           const box = unionBBox(selStrokes);
@@ -564,14 +653,14 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
             pt.y <= box.maxY + 14
           ) {
             lassoDraggingRef.current = { startX: pt.x, startY: pt.y, dx: 0, dy: 0 };
-            paintStaticLayer();
-            scheduleWetPaint();
+            actionsRef.current.paintStaticLayer();
+            actionsRef.current.scheduleWetPaint();
             return;
           }
         }
         setSelectedIds(new Set());
         lassoPolyRef.current = [pt];
-        scheduleWetPaint();
+        actionsRef.current.scheduleWetPaint();
         return;
       }
 
@@ -588,11 +677,14 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
         points: [pt],
         simulatePressure: !isPen,
       };
-      scheduleWetPaint();
+      actionsRef.current.scheduleWetPaint();
     };
 
     const onPointerMove = (e: PointerEvent) => {
       const isPen = e.pointerType === "pen";
+      if (isPen) {
+        lastPenTimeRef.current = performance.now();
+      }
 
       // Apple Pencil hover preview (no contact yet)
       if (activePointerIdRef.current === null) {
@@ -600,7 +692,7 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
           metricsRef.current.rect = container.getBoundingClientRect();
           const pt = toVirtual(e.clientX, e.clientY, 0.5, true);
           hoverCursorRef.current = { x: pt.x, y: pt.y };
-          scheduleWetPaint();
+          actionsRef.current.scheduleWetPaint();
         }
         return;
       }
@@ -628,8 +720,8 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
             }
           }
         }
-        if (newlyErased) paintStaticLayer();
-        scheduleWetPaint();
+        if (newlyErased) actionsRef.current.paintStaticLayer();
+        actionsRef.current.scheduleWetPaint();
         return;
       }
 
@@ -641,23 +733,22 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
         } else {
           lassoPolyRef.current.push(pt);
         }
-        scheduleWetPaint();
+        actionsRef.current.scheduleWetPaint();
         return;
       }
 
       const active = activeStrokeRef.current;
       if (!active) return;
 
-      // If shape already snapped while holding, dragging endpoints adjusts line end or keeps snapped
+      // If shape already snapped while holding, dragging endpoints adjusts straight line end
       if (shapeSnappedRef.current) {
         const anchor = holdAnchorRef.current;
         const curPt = toVirtual(e.clientX, e.clientY, e.pressure, isPen);
         if (anchor && Math.hypot(curPt.x - anchor.x, curPt.y - anchor.y) > 18) {
-          // If it's a snapped straight line, let the researcher rotate/stretch the endpoint live!
           const first = active.points[0];
           if (first && active.points.length >= 2) {
             active.points = [first, curPt];
-            scheduleWetPaint();
+            actionsRef.current.scheduleWetPaint();
           }
         }
         return;
@@ -682,17 +773,27 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
       if (latest) {
         if (
           !holdAnchorRef.current ||
-          Math.hypot(latest.x - holdAnchorRef.current.x, latest.y - holdAnchorRef.current.y) > 4.2
+          Math.hypot(latest.x - holdAnchorRef.current.x, latest.y - holdAnchorRef.current.y) > 3.6
         ) {
           armHoldToSnap(latest);
         }
       }
 
-      scheduleWetPaint();
+      actionsRef.current.scheduleWetPaint();
     };
 
     const finishPointer = (e: PointerEvent) => {
+      if (e.pointerType === "pen") {
+        scheduleUnlockDocumentSelection();
+      }
       if (e.pointerId !== activePointerIdRef.current) return;
+      try {
+        if (canvas.hasPointerCapture(e.pointerId)) {
+          canvas.releasePointerCapture(e.pointerId);
+        }
+      } catch {
+        // ignore
+      }
       activePointerIdRef.current = null;
       clearHoldTimer();
       predictedPointsRef.current = [];
@@ -705,9 +806,9 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
         if (erasedIdsRef.current.size > 0) {
           const toRemove = erasedIdsRef.current;
           erasedIdsRef.current = new Set();
-          commitStrokes(sk.strokes.filter((s) => !toRemove.has(s.id)));
+          actionsRef.current.commitStrokes(sk.strokes.filter((s) => !toRemove.has(s.id)));
         } else {
-          scheduleWetPaint();
+          actionsRef.current.scheduleWetPaint();
         }
         return;
       }
@@ -720,10 +821,10 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
             const moved = sk.strokes.map((s) =>
               sel.has(s.id) ? translateStroke(s, dx, dy) : s
             );
-            commitStrokes(moved);
+            actionsRef.current.commitStrokes(moved);
           } else {
-            paintStaticLayer();
-            scheduleWetPaint();
+            actionsRef.current.paintStaticLayer();
+            actionsRef.current.scheduleWetPaint();
           }
           return;
         }
@@ -733,14 +834,14 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
           const hits = strokesInLasso(sk.strokes, poly);
           setSelectedIds(hits);
         }
-        scheduleWetPaint();
+        actionsRef.current.scheduleWetPaint();
         return;
       }
 
       const completed = activeStrokeRef.current;
       activeStrokeRef.current = null;
       if (!completed || completed.points.length === 0) {
-        scheduleWetPaint();
+        actionsRef.current.scheduleWetPaint();
         return;
       }
 
@@ -754,40 +855,40 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
         const scratched = detectScratchOut(completed.points, sk.strokes);
         if (scratched && scratched.size > 0) {
           shapeSnappedRef.current = false;
-          commitStrokes(sk.strokes.filter((s) => !scratched.has(s.id)));
-          onGestureNotice(
+          actionsRef.current.commitStrokes(sk.strokes.filter((s) => !scratched.has(s.id)));
+          actionsRef.current.onGestureNotice(
             `Scratched out ${scratched.size} stroke${scratched.size > 1 ? "s" : ""}`
           );
-          scheduleWetPaint();
+          actionsRef.current.scheduleWetPaint();
           return;
         }
       }
 
       shapeSnappedRef.current = false;
 
-      // Auto-expand inline sketch canvas downward like Bear if drawing near bottom edge!
+      // Auto-expand inline sketch canvas downward cleanly on pointerup (no CSS animation thrash!)
       let maxY = 0;
       for (const p of completed.points) {
         if (p.y > maxY) maxY = p.y;
       }
       let nextH: number | undefined;
-      if (maxY > curH - 42) {
-        nextH = Math.min(1800, Math.round(Math.max(curH + 140, maxY + 110)));
+      if (maxY > curH - 36) {
+        nextH = Math.min(2200, Math.round(Math.max(curH + 180, maxY + 145)));
         setLiveHeight(nextH);
       }
 
-      commitStrokes([...sk.strokes, completed], nextH);
-      scheduleWetPaint();
+      actionsRef.current.commitStrokes([...sk.strokes, completed], nextH);
+      actionsRef.current.scheduleWetPaint();
     };
 
     const onPointerLeave = () => {
       if (hoverCursorRef.current) {
         hoverCursorRef.current = null;
-        scheduleWetPaint();
+        actionsRef.current.scheduleWetPaint();
       }
     };
 
-    // Multi-touch 2-finger tap (Undo) & 3-finger tap (Redo) gesture recognizer
+    // Multi-touch 2-finger Undo / 3-finger Redo + Palm-safe 1-finger scroll engine
     let touchGesture: {
       maxTouches: number;
       startTime: number;
@@ -795,41 +896,109 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
       origins: Array<{ x: number; y: number }>;
     } | null = null;
 
+    let fingerScroll: {
+      scrollEl: HTMLElement;
+      lastY: number;
+    } | null = null;
+
+    const hasStylusTouch = (list: TouchList): boolean => {
+      for (let i = 0; i < list.length; i++) {
+        const t = list[i] as Touch & { touchType?: string };
+        if (t.touchType === "stylus") return true;
+      }
+      return false;
+    };
+
     const onTouchStart = (e: TouchEvent) => {
-      if (!stateRef.current.pencilSettings.twoFingerUndo) return;
-      if (activePointerIdRef.current !== null) {
+      // 1. If iPadOS WebKit reports an Apple Pencil stylus touch, prevent native scroll/selection immediately!
+      if (hasStylusTouch(e.changedTouches) || hasStylusTouch(e.touches)) {
+        lockDocumentSelection();
+        fingerScroll = null;
         touchGesture = null;
+        if (e.cancelable) e.preventDefault();
         return;
       }
+
+      // 2. If Apple Pencil is currently drawing OR just lifted (<850ms ago), this touch is a resting palm!
+      // Block it completely so it cannot trigger scroll jumps or native "Select All Sections"!
+      const penRecentlyActive =
+        activePointerIdRef.current !== null ||
+        performance.now() - lastPenTimeRef.current < 850;
+
+      if (penRecentlyActive) {
+        fingerScroll = null;
+        touchGesture = null;
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+
       const count = e.touches.length;
-      const origins = Array.from(e.touches).map((t) => ({ x: t.clientX, y: t.clientY }));
-      if (!touchGesture) {
-        touchGesture = {
-          maxTouches: count,
-          startTime: performance.now(),
-          moved: false,
-          origins,
-        };
+
+      // 3. Deliberate 1-finger scroll over canvas when Palm Rejection ("Pencil Only") is ON
+      if (stateRef.current.palmRejection && count === 1) {
+        const scrollEl = findScrollParent(container);
+        if (scrollEl) {
+          fingerScroll = { scrollEl, lastY: e.touches[0].clientY };
+        }
       } else {
-        touchGesture.maxTouches = Math.max(touchGesture.maxTouches, count);
-        touchGesture.origins = origins;
+        fingerScroll = null;
+      }
+
+      // 4. 2-finger Undo / 3-finger Redo tap tracking
+      if (stateRef.current.pencilSettings.twoFingerUndo) {
+        const origins = Array.from(e.touches).map((t) => ({ x: t.clientX, y: t.clientY }));
+        if (!touchGesture) {
+          touchGesture = {
+            maxTouches: count,
+            startTime: performance.now(),
+            moved: false,
+            origins,
+          };
+        } else {
+          touchGesture.maxTouches = Math.max(touchGesture.maxTouches, count);
+          touchGesture.origins = origins;
+        }
       }
     };
 
     const onTouchMove = (e: TouchEvent) => {
-      if (!touchGesture) return;
-      for (let i = 0; i < e.touches.length; i++) {
-        const orig = touchGesture.origins[i];
-        if (
-          orig &&
-          Math.hypot(e.touches[i].clientX - orig.x, e.touches[i].clientY - orig.y) > 18
-        ) {
-          touchGesture.moved = true;
+      if (hasStylusTouch(e.touches) || activePointerIdRef.current !== null) {
+        fingerScroll = null;
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+
+      if (performance.now() - lastPenTimeRef.current < 850) {
+        if (e.cancelable) e.preventDefault();
+        return;
+      }
+
+      // Smooth manual 1-finger scroll while keeping `touch-action: none` permanently on the canvas!
+      if (fingerScroll && e.touches.length === 1 && stateRef.current.palmRejection) {
+        const curY = e.touches[0].clientY;
+        const dy = fingerScroll.lastY - curY;
+        fingerScroll.lastY = curY;
+        fingerScroll.scrollEl.scrollTop += dy;
+        if (e.cancelable) e.preventDefault();
+      }
+
+      if (touchGesture) {
+        for (let i = 0; i < e.touches.length; i++) {
+          const orig = touchGesture.origins[i];
+          if (
+            orig &&
+            Math.hypot(e.touches[i].clientX - orig.x, e.touches[i].clientY - orig.y) > 18
+          ) {
+            touchGesture.moved = true;
+          }
         }
       }
     };
 
     const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length === 0) {
+        fingerScroll = null;
+      }
       if (!touchGesture || e.touches.length > 0) return;
       const elapsed = performance.now() - touchGesture.startTime;
       const { maxTouches, moved } = touchGesture;
@@ -837,15 +1006,19 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
 
       if (!moved && elapsed < 300) {
         if (maxTouches === 2) {
-          e.preventDefault();
-          handleUndo();
-          onGestureNotice("2-Finger Undo");
+          if (e.cancelable) e.preventDefault();
+          actionsRef.current.handleUndo();
+          actionsRef.current.onGestureNotice("2-Finger Undo");
         } else if (maxTouches === 3) {
-          e.preventDefault();
-          handleRedo();
-          onGestureNotice("3-Finger Redo");
+          if (e.cancelable) e.preventDefault();
+          actionsRef.current.handleRedo();
+          actionsRef.current.onGestureNotice("3-Finger Redo");
         }
       }
+    };
+
+    const blockSelection = (e: Event) => {
+      e.preventDefault();
     };
 
     canvas.addEventListener("pointerdown", onPointerDown, { passive: false });
@@ -853,32 +1026,29 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
     canvas.addEventListener("pointerup", finishPointer);
     canvas.addEventListener("pointercancel", finishPointer);
     canvas.addEventListener("pointerleave", onPointerLeave);
+    canvas.addEventListener("selectstart", blockSelection);
 
-    container.addEventListener("touchstart", onTouchStart, { passive: true });
-    container.addEventListener("touchmove", onTouchMove, { passive: true });
-    container.addEventListener("touchend", onTouchEnd, { passive: false });
+    canvas.addEventListener("touchstart", onTouchStart, { passive: false });
+    canvas.addEventListener("touchmove", onTouchMove, { passive: false });
+    canvas.addEventListener("touchend", onTouchEnd, { passive: false });
 
     return () => {
       clearHoldTimer();
+      if (penUnlockTimerRef.current !== null) {
+        window.clearTimeout(penUnlockTimerRef.current);
+      }
+      document.documentElement.classList.remove("is-pen-active");
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", finishPointer);
       canvas.removeEventListener("pointercancel", finishPointer);
       canvas.removeEventListener("pointerleave", onPointerLeave);
-      container.removeEventListener("touchstart", onTouchStart);
-      container.removeEventListener("touchmove", onTouchMove);
-      container.removeEventListener("touchend", onTouchEnd);
+      canvas.removeEventListener("selectstart", blockSelection);
+      canvas.removeEventListener("touchstart", onTouchStart);
+      canvas.removeEventListener("touchmove", onTouchMove);
+      canvas.removeEventListener("touchend", onTouchEnd);
     };
-  }, [
-    commitStrokes,
-    handleRedo,
-    handleUndo,
-    notifyActive,
-    onDetectedApplePencil,
-    onGestureNotice,
-    paintStaticLayer,
-    scheduleWetPaint,
-  ]);
+  }, []);
 
   /* ---------------------------------------------------------------------- */
   /* Bottom Resize Handle (Bear-style expandable inline canvas)             */
@@ -954,10 +1124,19 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
     setSelectedIds(new Set());
   };
 
+  const expandPaperQuick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = Math.min(2200, liveHeight + 180);
+    setLiveHeight(next);
+    onChangeSketch({ ...stateRef.current.sketch, height: next });
+  };
+
   return (
     <div
       onClick={() => notifyActive()}
-      className={`group/sketch relative my-3 rounded-xl transition-all ${
+      onContextMenu={(e) => e.preventDefault()}
+      onDragStart={(e) => e.preventDefault()}
+      className={`group/sketch relative my-3 rounded-xl select-none transition-shadow ${
         isActive
           ? "ring-1 ring-[#254EDB]/45 dark:ring-[#60A5FA]/45"
           : "hover:ring-1 hover:ring-slate-300/70 dark:hover:ring-slate-700/70"
@@ -1078,20 +1257,28 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
         {/* Layer 2: Zero-Lag Wet Ink, Predicted Tip & Hover Preview */}
         <canvas
           ref={wetCanvasRef}
-          className={`absolute inset-0 w-full h-full block cursor-crosshair select-none ${
-            palmRejection ? "touch-pan-y" : "ink-surface"
-          }`}
-          style={{ WebkitTouchCallout: "none" }}
+          className="absolute inset-0 w-full h-full block cursor-crosshair select-none ink-surface"
+          style={{ WebkitTouchCallout: "none", WebkitUserSelect: "none" }}
         />
       </div>
 
-      {/* Bear-style Expandable Bottom Height Drag Handle */}
+      {/* Bear-style Expandable Bottom Height Drag Handle + 1-Tap Add Space */}
       <div
         onPointerDown={handleResizePointerDown}
         title="Drag to add or trim sketch paper space"
-        className="h-6 flex items-center justify-center cursor-ns-resize touch-none rounded-b-xl border-t border-dashed border-slate-300/60 dark:border-slate-700/60 hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.03] transition-colors"
+        className="relative h-7 flex items-center justify-center cursor-ns-resize touch-none select-none rounded-b-xl border-t border-dashed border-slate-300/60 dark:border-slate-700/60 hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.03] transition-colors"
       >
         <GripHorizontal className="w-4 h-3.5 text-slate-400/70" />
+        <button
+          type="button"
+          onPointerDown={(e) => e.stopPropagation()}
+          onClick={expandPaperQuick}
+          title="Add more sketch paper space below"
+          className="absolute right-2.5 px-2 py-0.5 rounded-md text-[10.5px] font-medium text-slate-500 dark:text-slate-400 hover:text-[#254EDB] dark:hover:text-[#60A5FA] hover:bg-blue-500/10 flex items-center gap-0.5 transition-colors"
+        >
+          <Plus className="w-3 h-3" />
+          <span>Space</span>
+        </button>
       </div>
     </div>
   );
