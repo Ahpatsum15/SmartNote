@@ -52,13 +52,16 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
-      - name: Ad-hoc sign & package Payload into SmartNote-iPad.ipa
+      - name: Package clean unsigned Payload into SmartNote-iPad.ipa
         run: |
           APP_PATH="ios/build/Build/Products/Release-iphoneos/App.app"
           test -d "$APP_PATH"
           mkdir -p ipa_out/Payload
           cp -R "$APP_PATH" ipa_out/Payload/App.app
-          codesign --force --deep --sign - ipa_out/Payload/App.app || true
+          # Strip any nested _CodeSignature folders (e.g. inside SwiftPM .bundle resources)
+          # so Linux/iOS sideloaders sign every bundle uniformly with the user's Team ID.
+          find ipa_out/Payload/App.app -name "_CodeSignature" -exec rm -rf {} +
+          rm -f ipa_out/Payload/App.app/embedded.mobileprovision
           cd ipa_out
           zip -qry ../SmartNote-iPad.ipa Payload
 

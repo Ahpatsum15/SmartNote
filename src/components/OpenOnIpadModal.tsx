@@ -341,9 +341,10 @@ export const OpenOnIpadModal: React.FC<OpenOnIpadModalProps> = ({
                     <strong>Actions → Artifacts</strong> tab.
                   </li>
                   <li>
-                    Install it onto your iPad from Linux using{" "}
-                    <strong>AltServer-Linux</strong> (or <strong>SideStore</strong> directly on
-                    your iPad) with your free Apple ID.
+                    Install it onto your iPad over USB from Linux using{" "}
+                    <strong>Impactor (claration/impactor)</strong> (modern Rust DERv7 signer — avoid
+                    2022 AltServer-Linux whose legacy <code className="font-mono">ldid</code>{" "}
+                    signature is blocked at launch on modern iPadOS).
                   </li>
                 </ol>
               </div>

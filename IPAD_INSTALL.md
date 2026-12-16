@@ -50,7 +50,18 @@ If you want the **compiled native iPadOS `.ipa` binary** (which unlocks Apple's 
 2. Open the **Actions** tab on GitHub → **Build Native iPad App (.ipa) — No Mac Required** ([`.github/workflows/build-ipad-ipa.yml`](./.github/workflows/build-ipad-ipa.yml)).
    - GitHub spins up a free `macos-15` + Xcode runner, compiles `ios/App/App.xcodeproj` + `SmartNotePencilPlugin.swift`, and packages **`SmartNote-iPad.ipa`**.
 3. Download **`SmartNote-iPad-ipa.zip`** from the workflow run's **Artifacts** section on your Linux PC and unzip `SmartNote-iPad.ipa`.
-4. Sideload `SmartNote-iPad.ipa` onto your iPad over USB from Linux using **[AltServer-Linux](https://github.com/NyaMisty/AltServer-Linux)** (or **[SideStore](https://sidestore.io/)** directly on your iPad) with your free Apple ID.
+4. **Sideload from Linux using [Impactor (`claration/impactor`)](https://github.com/claration/impactor/releases/latest)** *(do **not** use `NyaMisty/AltServer-Linux` v0.0.5 from 2022—its old `ldid` SHA-1/DERv5 signer is killed instantly on launch by Apple's M2 TXM security monitor on modern iPadOS!)*:
+   ```bash
+   # 1. Delete the old AltServer-installed SmartNote icon from your iPad first
+   # 2. If using an older downloaded SmartNote-iPad.ipa, strip ad-hoc nested signatures:
+   bash scripts/clean-ipa.sh /path/to/SmartNote-iPad.ipa
+
+   # 3. Download & launch modern Linux Impactor (Rust rcodesign DERv7 SHA-256 signer):
+   curl -L -o Impactor.AppImage https://github.com/claration/impactor/releases/latest/download/Impactor-linux-x86_64.appimage
+   chmod +x Impactor.AppImage
+   ./Impactor.AppImage
+   ```
+   Sign in with your Apple ID in Impactor, select your USB-connected iPad, and install `SmartNote-iPad-clean.ipa` (or a freshly built `SmartNote-iPad.ipa`). If prompted on first open, trust your Apple ID under **Settings → General → VPN & Device Management**.
 
 ---
 
