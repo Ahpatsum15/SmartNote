@@ -84,7 +84,8 @@ export interface PdfAnnotationItem {
   color: string;
   rect?: { x: number; y: number; w: number; h: number }; // normalized 0..1
   text?: string;
-  stroke?: InkStroke; // points normalized 0..1
+  stroke?: InkStroke; // legacy single stroke (points normalized 0..1)
+  strokes?: InkStroke[]; // region-grouped strokes (points normalized 0..1)
   linkedNoteId?: string;
   createdAt: number;
 }

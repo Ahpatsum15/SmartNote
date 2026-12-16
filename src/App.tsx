@@ -84,6 +84,7 @@ export default function App() {
   const [citationSearchFocus, setCitationSearchFocus] = useState<string>("");
   const [splitPdfOpen, setSplitPdfOpen] = useState<boolean>(false);
   const [isNoteFullScreen, setIsNoteFullScreen] = useState<boolean>(false);
+  const [isPdfFullScreen, setIsPdfFullScreen] = useState<boolean>(false);
 
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== "undefined" ? window.innerWidth >= 1024 : true
@@ -133,8 +134,11 @@ export default function App() {
 
   const mdImportInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Debounced IndexedDB save queue so rapid typing or sketching never blocks main thread
+  // Debounced IndexedDB save queues so rapid typing or PDF sketching never blocks the main thread
   const pendingSavesRef = useRef<Map<string, { timer: number; note: ResearchNote }>>(
+    new Map()
+  );
+  const pendingPdfSavesRef = useRef<Map<string, { timer: number; pdf: PdfDocumentRecord }>>(
     new Map()
   );
 
@@ -150,12 +154,29 @@ export default function App() {
     pendingSavesRef.current.set(note.id, { timer, note });
   }, []);
 
+  const scheduleSavePdf = useCallback((pdf: PdfDocumentRecord) => {
+    const existing = pendingPdfSavesRef.current.get(pdf.id);
+    if (existing) {
+      window.clearTimeout(existing.timer);
+    }
+    const timer = window.setTimeout(() => {
+      pendingPdfSavesRef.current.delete(pdf.id);
+      void savePdfToVault(pdf);
+    }, 1100);
+    pendingPdfSavesRef.current.set(pdf.id, { timer, pdf });
+  }, []);
+
   useEffect(() => {
     const flushAll = () => {
       for (const [id, entry] of pendingSavesRef.current.entries()) {
         window.clearTimeout(entry.timer);
         pendingSavesRef.current.delete(id);
         void saveNoteToVault(entry.note);
+      }
+      for (const [id, entry] of pendingPdfSavesRef.current.entries()) {
+        window.clearTimeout(entry.timer);
+        pendingPdfSavesRef.current.delete(id);
+        void savePdfToVault(entry.pdf);
       }
     };
     window.addEventListener("pagehide", flushAll);
@@ -338,15 +359,19 @@ export default function App() {
         (e.metaKey || e.ctrlKey) &&
         e.shiftKey &&
         e.key.toLowerCase() === "f" &&
-        activeView === "notebook"
+        (activeView === "notebook" || activeView === "pdf")
       ) {
         e.preventDefault();
-        setIsNoteFullScreen((f) => !f);
+        if (activeView === "notebook") {
+          setIsNoteFullScreen((f) => !f);
+        } else {
+          setIsPdfFullScreen((f) => !f);
+        }
         return;
       }
       if (
         e.key === "Escape" &&
-        isNoteFullScreen &&
+        (isNoteFullScreen || isPdfFullScreen) &&
         !isSearchOpen &&
         !isShareOpen &&
         !isIpadModalOpen &&
@@ -355,7 +380,11 @@ export default function App() {
         const tag = document.activeElement?.tagName;
         if (tag !== "TEXTAREA" && tag !== "INPUT") {
           e.preventDefault();
-          setIsNoteFullScreen(false);
+          if (activeView === "pdf") {
+            setIsPdfFullScreen(false);
+          } else {
+            setIsNoteFullScreen(false);
+          }
         }
       }
     };
@@ -365,6 +394,7 @@ export default function App() {
     activeView,
     isIpadModalOpen,
     isNoteFullScreen,
+    isPdfFullScreen,
     isPencilSettingsOpen,
     isSearchOpen,
     isShareOpen,
@@ -621,19 +651,19 @@ export default function App() {
     }
   };
 
-  const handleUpdatePdfAnnotations = (
-    pdfId: string,
-    annotations: PdfAnnotationItem[]
-  ) => {
-    setPdfs((prev) =>
-      prev.map((p) => {
-        if (p.id !== pdfId) return p;
-        const updated = { ...p, annotations, updatedAt: Date.now() };
-        void savePdfToVault(updated);
-        return updated;
-      })
-    );
-  };
+  const handleUpdatePdfAnnotations = useCallback(
+    (pdfId: string, annotations: PdfAnnotationItem[]) => {
+      setPdfs((prev) =>
+        prev.map((p) => {
+          if (p.id !== pdfId) return p;
+          const updated = { ...p, annotations, updatedAt: Date.now() };
+          scheduleSavePdf(updated);
+          return updated;
+        })
+      );
+    },
+    [scheduleSavePdf]
+  );
 
   const handleLinkPdfCitation = (pdfId: string, citationId: string | undefined) => {
     setPdfs((prev) =>
@@ -651,7 +681,16 @@ export default function App() {
     const citeHeader = matchedCitation ? `Source: [@${matchedCitation.citeKey}]\n\n` : "";
     const lines = pdf.annotations
       .filter((a) => a.kind !== "ink" || a.text)
-      .map((a) => `- **Page ${a.page} (${a.kind})**: ${a.text || ""}`)
+      .map((a) => {
+        const firstTool = a.strokes?.[0]?.tool ?? a.stroke?.tool;
+        const label =
+          a.kind === "ink"
+            ? firstTool === "highlighter"
+              ? "fluorescent highlight"
+              : "margin note"
+            : a.kind;
+        return `- **Page ${a.page} (${label})**: ${a.text || ""}`;
+      })
       .join("\n");
 
     const body = `## Extracted PDF Annotations\n\n${citeHeader}${
@@ -659,7 +698,7 @@ export default function App() {
     }`;
 
     createNote(`Notes — ${pdf.title}`, body, "Literature");
-    notify(`Extracted ${pdf.annotations.length} PDF annotations into a Bear note.`);
+    notify(`Extracted ${pdf.annotations.length} PDF annotation regions into a Bear note.`);
   };
 
   const handleSendPdfExcerptToActiveNote = useCallback(
@@ -705,8 +744,11 @@ export default function App() {
 
   return (
     <div className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117] text-[#111827] dark:text-[#F1F5F9] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
-      {/* Top Navigation Bar (hidden during Full Screen Note Focus Mode) */}
-      {!(isNoteFullScreen && activeView === "notebook") && (
+      {/* Top Navigation Bar (hidden during Full Screen Focus Mode in Notes or PDF Studio) */}
+      {!(
+        (isNoteFullScreen && activeView === "notebook") ||
+        (isPdfFullScreen && activeView === "pdf")
+      ) && (
       <header className="h-13 shrink-0 px-4 sm:px-5 flex items-center justify-between gap-4 sm:gap-8 bg-white dark:bg-[#11161F] border-b border-[#E2E6EC] dark:border-[#242B38]">
         <button
           type="button"
@@ -1050,6 +1092,17 @@ export default function App() {
                           activePdfId={activePdfId}
                           citations={citations}
                           compact
+                          palmRejection={palmRejection}
+                          pencilDetected={pencilDetected}
+                          pencilSettings={pencilSettings}
+                          onTogglePalmRejection={handleTogglePalmRejection}
+                          onDetectedApplePencil={handleDetectedApplePencil}
+                          onGestureNotice={flashGestureHud}
+                          onToggleFullScreen={() => {
+                            setSplitPdfOpen(false);
+                            setActiveView("pdf");
+                            setIsPdfFullScreen(true);
+                          }}
                           onSelectPdf={setActivePdfId}
                           onUploadPdf={handleUploadPdf}
                           onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
@@ -1120,6 +1173,14 @@ export default function App() {
             pdfs={pdfs}
             activePdfId={activePdfId}
             citations={citations}
+            isFullScreen={isPdfFullScreen}
+            palmRejection={palmRejection}
+            pencilDetected={pencilDetected}
+            pencilSettings={pencilSettings}
+            onTogglePalmRejection={handleTogglePalmRejection}
+            onDetectedApplePencil={handleDetectedApplePencil}
+            onGestureNotice={flashGestureHud}
+            onToggleFullScreen={() => setIsPdfFullScreen((f) => !f)}
             onSelectPdf={setActivePdfId}
             onUploadPdf={handleUploadPdf}
             onUpdatePdfAnnotations={handleUpdatePdfAnnotations}

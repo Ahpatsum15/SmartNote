@@ -9,41 +9,78 @@ export interface RuntimeAiConfig {
   model: string;
   customBaseUrl: string; // used for OpenRouter or custom OpenAI-compatible endpoints
   keysByProvider: Partial<Record<AiProvider, string>>;
+  modelsByProvider: Partial<Record<AiProvider, string>>;
+  customModelsByProvider: Partial<Record<AiProvider, string[]>>;
   geminiApiKey: string; // kept in sync for backwards compatibility
   serverBaseUrl: string; // optional remote backend URL when running natively on iPad
 }
 
 export const AI_PROVIDER_META: Record<
   AiProvider,
-  { label: string; defaultModel: string; placeholderKey: string; models: string[] }
+  {
+    label: string;
+    defaultModel: string;
+    placeholderKey: string;
+    models: Array<{ id: string; badge?: string }>;
+  }
 > = {
   gemini: {
     label: "Google Gemini",
-    defaultModel: "gemini-2.5-flash",
+    defaultModel: "gemini-3.8-flash",
     placeholderKey: "AIzaSy...",
-    models: ["gemini-2.5-flash", "gemini-2.5-pro"],
+    models: [
+      { id: "gemini-4-neon", badge: "Gemini 4 · Math, Coding & Deep Analysis" },
+      { id: "gemini-4-carbon", badge: "Gemini 4 · Flagship Reasoning" },
+      { id: "gemini-4-hydrogen", badge: "Gemini 4 · Fast Efficiency" },
+      { id: "gemini-3.8-flash", badge: "Gemini 3.8 · Fast Multimodal Default" },
+      { id: "gemini-3.5-flash", badge: "Gemini 3.5 · Balanced" },
+      { id: "gemini-3.1-pro-preview", badge: "Gemini 3.1 Pro · Long Context" },
+      { id: "gemini-2.5-pro", badge: "Gemini 2.5 Pro" },
+      { id: "gemini-2.5-flash", badge: "Gemini 2.5 Flash" },
+    ],
   },
   openai: {
     label: "OpenAI",
-    defaultModel: "gpt-4o",
+    defaultModel: "gpt-6.2-sol",
     placeholderKey: "sk-proj-...",
-    models: ["gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini"],
+    models: [
+      { id: "gpt-6.3-astra", badge: "GPT-6.3 Astra · Top Flagship Reasoning" },
+      { id: "gpt-6.2-sol", badge: "GPT-6.2 Sol · Balanced Flagship Default" },
+      { id: "gpt-6-luna", badge: "GPT-6 Luna · High-Speed Efficiency" },
+      { id: "gpt-5.4", badge: "GPT-5.4 · Frontier Multimodal" },
+      { id: "gpt-5.4-pro", badge: "GPT-5.4 Pro · Heavy Compute" },
+      { id: "gpt-5.4-mini", badge: "GPT-5.4 Mini · Fast & Compact" },
+      { id: "o3", badge: "o3 · Math & Scientific Reasoning" },
+      { id: "o4-mini", badge: "o4-mini · Fast STEM Reasoning" },
+    ],
   },
   anthropic: {
     label: "Anthropic Claude",
-    defaultModel: "claude-sonnet-4-5",
+    defaultModel: "claude-sonnet-5-5",
     placeholderKey: "sk-ant-...",
-    models: ["claude-sonnet-4-5", "claude-3-7-sonnet-latest", "claude-3-5-sonnet-latest"],
+    models: [
+      { id: "claude-sonnet-5-5", badge: "Claude Sonnet 5.5 · Flagship Default" },
+      { id: "claude-opus-5-5", badge: "Claude Opus 5.5 · Frontier Research" },
+      { id: "claude-sonnet-4-6", badge: "Claude Sonnet 4.6" },
+      { id: "claude-opus-4-8", badge: "Claude Opus 4.8" },
+      { id: "claude-opus-4-7", badge: "Claude Opus 4.7" },
+      { id: "claude-sonnet-4-5", badge: "Claude Sonnet 4.5" },
+    ],
   },
   openrouter: {
     label: "OpenRouter / Custom OpenAI URL",
-    defaultModel: "google/gemini-2.5-flash",
+    defaultModel: "google/gemini-3.8-flash",
     placeholderKey: "sk-or-v1-...",
     models: [
-      "google/gemini-2.5-flash",
-      "anthropic/claude-sonnet-4.5",
-      "openai/gpt-4o",
-      "deepseek/deepseek-chat",
+      { id: "google/gemini-4-neon", badge: "Gemini 4 Neon" },
+      { id: "google/gemini-3.8-flash", badge: "Gemini 3.8 Flash" },
+      { id: "anthropic/claude-sonnet-5.5", badge: "Claude Sonnet 5.5" },
+      { id: "anthropic/claude-opus-5.5", badge: "Claude Opus 5.5" },
+      { id: "openai/gpt-6.3-astra", badge: "GPT-6.3 Astra" },
+      { id: "openai/gpt-6.2-sol", badge: "GPT-6.2 Sol" },
+      { id: "openai/gpt-5.4", badge: "GPT-5.4" },
+      { id: "deepseek/deepseek-r1", badge: "DeepSeek R1 Reasoning" },
+      { id: "deepseek/deepseek-chat", badge: "DeepSeek V3 Chat" },
     ],
   },
 };
@@ -51,19 +88,21 @@ export const AI_PROVIDER_META: Record<
 const AI_CONFIG_KEY = "smartnote_ai_config_v1";
 
 export function loadAiConfig(): RuntimeAiConfig {
+  const fallback: RuntimeAiConfig = {
+    provider: "gemini",
+    apiKey: "",
+    model: AI_PROVIDER_META.gemini.defaultModel,
+    customBaseUrl: "https://openrouter.ai/api/v1",
+    keysByProvider: {},
+    modelsByProvider: {},
+    customModelsByProvider: {},
+    geminiApiKey: "",
+    serverBaseUrl: "",
+  };
+
   try {
     const raw = localStorage.getItem(AI_CONFIG_KEY);
-    if (!raw) {
-      return {
-        provider: "gemini",
-        apiKey: "",
-        model: AI_PROVIDER_META.gemini.defaultModel,
-        customBaseUrl: "https://openrouter.ai/api/v1",
-        keysByProvider: {},
-        geminiApiKey: "",
-        serverBaseUrl: "",
-      };
-    }
+    if (!raw) return fallback;
     const parsed = JSON.parse(raw);
     const provider: AiProvider =
       parsed.provider === "openai" ||
@@ -81,17 +120,56 @@ export function loadAiConfig(): RuntimeAiConfig {
     if (legacyGemini && !keysByProvider.gemini) {
       keysByProvider.gemini = legacyGemini;
     }
+
+    const modelsByProvider: Partial<Record<AiProvider, string>> = {
+      ...(typeof parsed.modelsByProvider === "object" && parsed.modelsByProvider
+        ? parsed.modelsByProvider
+        : {}),
+    };
+
+    const customModelsByProvider: Partial<Record<AiProvider, string[]>> = {};
+    if (typeof parsed.customModelsByProvider === "object" && parsed.customModelsByProvider) {
+      for (const k of ["gemini", "openai", "anthropic", "openrouter"] as AiProvider[]) {
+        const arr = parsed.customModelsByProvider[k];
+        if (Array.isArray(arr)) {
+          customModelsByProvider[k] = Array.from(
+            new Set(
+              arr
+                .filter((x: unknown): x is string => typeof x === "string")
+                .map((s) => s.trim())
+                .filter(Boolean)
+            )
+          );
+        }
+      }
+    }
+
     const apiKey =
       (typeof parsed.apiKey === "string" ? parsed.apiKey.trim() : "") ||
       keysByProvider[provider] ||
       (provider === "gemini" ? legacyGemini : "");
 
+    // Auto-upgrade legacy outdated default model names unless explicitly saved in customModels
+    const LEGACY_DEFAULTS = new Set([
+      "gpt-4o",
+      "gpt-4o-mini",
+      "claude-3-5-sonnet-latest",
+      "claude-3-7-sonnet-latest",
+    ]);
+    const savedModelRaw =
+      (typeof parsed.model === "string" && parsed.model.trim()) ||
+      modelsByProvider[provider] ||
+      "";
+    const isCustomSaved = (customModelsByProvider[provider] ?? []).includes(savedModelRaw);
+    const resolvedModel =
+      savedModelRaw && (!LEGACY_DEFAULTS.has(savedModelRaw) || isCustomSaved)
+        ? savedModelRaw
+        : AI_PROVIDER_META[provider].defaultModel;
+
     return {
       provider,
       apiKey,
-      model:
-        (typeof parsed.model === "string" && parsed.model.trim()) ||
-        AI_PROVIDER_META[provider].defaultModel,
+      model: resolvedModel,
       customBaseUrl:
         (typeof parsed.customBaseUrl === "string" &&
           parsed.customBaseUrl.trim().replace(/\/+$/, "")) ||
@@ -100,6 +178,11 @@ export function loadAiConfig(): RuntimeAiConfig {
         ...keysByProvider,
         ...(apiKey ? { [provider]: apiKey } : {}),
       },
+      modelsByProvider: {
+        ...modelsByProvider,
+        [provider]: resolvedModel,
+      },
+      customModelsByProvider,
       geminiApiKey: keysByProvider.gemini || (provider === "gemini" ? apiKey : legacyGemini),
       serverBaseUrl:
         typeof parsed.serverBaseUrl === "string"
@@ -107,24 +190,21 @@ export function loadAiConfig(): RuntimeAiConfig {
           : "",
     };
   } catch {
-    return {
-      provider: "gemini",
-      apiKey: "",
-      model: AI_PROVIDER_META.gemini.defaultModel,
-      customBaseUrl: "https://openrouter.ai/api/v1",
-      keysByProvider: {},
-      geminiApiKey: "",
-      serverBaseUrl: "",
-    };
+    return fallback;
   }
 }
 
 export function saveAiConfig(cfg: RuntimeAiConfig): void {
   try {
     const cleanKey = cfg.apiKey.trim();
+    const cleanModel = cfg.model.trim() || AI_PROVIDER_META[cfg.provider].defaultModel;
     const nextKeys: Partial<Record<AiProvider, string>> = {
       ...cfg.keysByProvider,
       [cfg.provider]: cleanKey,
+    };
+    const nextModels: Partial<Record<AiProvider, string>> = {
+      ...cfg.modelsByProvider,
+      [cfg.provider]: cleanModel,
     };
     const geminiKey =
       cfg.provider === "gemini" ? cleanKey : nextKeys.gemini ?? cfg.geminiApiKey ?? "";
@@ -133,10 +213,12 @@ export function saveAiConfig(cfg: RuntimeAiConfig): void {
       JSON.stringify({
         provider: cfg.provider,
         apiKey: cleanKey,
-        model: cfg.model.trim() || AI_PROVIDER_META[cfg.provider].defaultModel,
+        model: cleanModel,
         customBaseUrl:
           cfg.customBaseUrl.trim().replace(/\/+$/, "") || "https://openrouter.ai/api/v1",
         keysByProvider: nextKeys,
+        modelsByProvider: nextModels,
+        customModelsByProvider: cfg.customModelsByProvider ?? {},
         geminiApiKey: geminiKey.trim(),
         serverBaseUrl: cfg.serverBaseUrl.trim().replace(/\/+$/, ""),
       })
@@ -144,6 +226,90 @@ export function saveAiConfig(cfg: RuntimeAiConfig): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * Queries the selected AI provider's live `/models` REST endpoint using the user's API key
+ * so brand-new future model releases can be discovered and saved with 1 tap.
+ */
+export async function fetchLiveProviderModels(params: {
+  provider: AiProvider;
+  apiKey: string;
+  customBaseUrl?: string;
+}): Promise<string[]> {
+  const key = params.apiKey.trim();
+  if (!key && params.provider !== "openrouter") {
+    throw new Error("Enter your API key first to fetch live models from this provider.");
+  }
+
+  if (params.provider === "gemini") {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`
+    );
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data?.error?.message || `Gemini models error (${resp.status})`);
+    }
+    const list: Array<{ name?: string; supportedGenerationMethods?: string[] }> =
+      Array.isArray(data?.models) ? data.models : [];
+    return list
+      .filter(
+        (m) =>
+          typeof m.name === "string" &&
+          (!Array.isArray(m.supportedGenerationMethods) ||
+            m.supportedGenerationMethods.includes("generateContent"))
+      )
+      .map((m) => String(m.name).replace(/^models\//, ""))
+      .filter((id) => !id.includes("embedding") && !id.includes("aqa"))
+      .sort((a, b) => b.localeCompare(a));
+  }
+
+  if (params.provider === "anthropic") {
+    const resp = await fetch("https://api.anthropic.com/v1/models?limit=50", {
+      headers: {
+        "x-api-key": key,
+        "anthropic-version": "2023-06-01",
+        "anthropic-dangerous-direct-browser-access": "true",
+      },
+    });
+    const data = await resp.json();
+    if (!resp.ok) {
+      throw new Error(data?.error?.message || `Anthropic models error (${resp.status})`);
+    }
+    const items: Array<{ id?: string }> = Array.isArray(data?.data) ? data.data : [];
+    return items
+      .map((m) => (typeof m.id === "string" ? m.id.trim() : ""))
+      .filter(Boolean);
+  }
+
+  // OpenAI or OpenRouter / Custom OpenAI-compatible server (Ollama, vLLM, LM Studio, etc.)
+  const baseUrl =
+    params.provider === "openai"
+      ? "https://api.openai.com/v1"
+      : (params.customBaseUrl || "https://openrouter.ai/api/v1").trim().replace(/\/+$/, "");
+
+  const headers: Record<string, string> = {};
+  if (key) headers.Authorization = `Bearer ${key}`;
+  const resp = await fetch(`${baseUrl}/models`, { headers });
+  const data = await resp.json();
+  if (!resp.ok) {
+    throw new Error(data?.error?.message || `Models endpoint error (${resp.status})`);
+  }
+  const rawList: Array<{ id?: string }> = Array.isArray(data?.data) ? data.data : [];
+  const ids = rawList
+    .map((m) => (typeof m.id === "string" ? m.id.trim() : ""))
+    .filter(Boolean);
+
+  if (params.provider === "openai") {
+    return ids
+      .filter(
+        (id) =>
+          /^(gpt-|o\d|chatgpt-)/i.test(id) &&
+          !/(audio|realtime|tts|whisper|embedding|moderation|dall-e|transcribe)/i.test(id)
+      )
+      .sort((a, b) => b.localeCompare(a));
+  }
+  return ids.slice(0, 120);
 }
 
 export function hasConfiguredAiKey(cfg = loadAiConfig()): boolean {
@@ -198,7 +364,7 @@ async function callConfiguredProvider(params: MultimodalPromptParams): Promise<s
     : undefined;
 
   if (cfg.provider === "gemini") {
-    const { GoogleGenAI, ThinkingLevel } = await import("@google/genai");
+    const { GoogleGenAI } = await import("@google/genai");
     const ai = new GoogleGenAI({ apiKey: key });
 
     const contents: Array<{
@@ -226,7 +392,6 @@ async function callConfiguredProvider(params: MultimodalPromptParams): Promise<s
       config: {
         ...(systemPrompt ? { systemInstruction: systemPrompt } : {}),
         ...(jsonMode ? { responseMimeType: "application/json" } : {}),
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       },
     });
     return (response.text ?? "").trim();
@@ -273,7 +438,7 @@ async function callConfiguredProvider(params: MultimodalPromptParams): Promise<s
       },
       body: JSON.stringify({
         model,
-        max_tokens: 2048,
+        max_tokens: 4096,
         ...(systemPrompt ? { system: systemPrompt } : {}),
         messages,
       }),
