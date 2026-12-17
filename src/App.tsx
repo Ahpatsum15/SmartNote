@@ -57,6 +57,7 @@ import { NoteInspector } from "./components/NoteInspector";
 import { SemanticSearchModal } from "./components/SemanticSearchModal";
 import { ShareExportModal } from "./components/ShareExportModal";
 import { OpenOnIpadModal, PWAInstallTrigger } from "./components/OpenOnIpadModal";
+import { PdfErrorBoundary } from "./components/PdfErrorBoundary";
 import { useOnlineStatus } from "./hooks/usePWAInstall";
 
 // Heavy views are code-split so the first paint on iPad downloads far less JavaScript.
@@ -400,6 +401,21 @@ export default function App() {
     isShareOpen,
   ]);
 
+  // Prevent browser/WKWebView from navigating to a white screen if a file is dropped anywhere
+  useEffect(() => {
+    const preventFileNav = (e: DragEvent) => {
+      if (e.dataTransfer?.types?.includes("Files")) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", preventFileNav);
+    window.addEventListener("drop", preventFileNav);
+    return () => {
+      window.removeEventListener("dragover", preventFileNav);
+      window.removeEventListener("drop", preventFileNav);
+    };
+  }, []);
+
   // Load local-first IndexedDB vault
   useEffect(() => {
     loadLocalVault()
@@ -621,35 +637,42 @@ export default function App() {
     }
   };
 
-  const handleUploadPdf = async (file: File) => {
-    try {
-      const buffer = await file.arrayBuffer();
-      const copy = buffer.slice(0);
-      const pdfjsLib = await import("pdfjs-dist");
-      const workerUrl = (await import("pdfjs-dist/build/pdf.worker.min.mjs?url")).default;
-      pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl;
-      const loadingTask = pdfjsLib.getDocument({ data: copy });
-      const doc = await loadingTask.promise;
-      const numPages = doc.numPages;
-      await loadingTask.destroy();
-      const record: PdfDocumentRecord = {
-        id: `pdf-${Date.now()}`,
-        title: file.name.replace(/\.pdf$/i, ""),
-        fileName: file.name,
-        pageCount: numPages,
-        data: buffer,
-        annotations: [],
-        updatedAt: Date.now(),
-      };
-      setPdfs((prev) => [record, ...prev]);
-      setActivePdfId(record.id);
-      await savePdfToVault(record);
-      notify(`Loaded "${file.name}" (${numPages} pages).`);
-    } catch (err) {
-      console.error("PDF load error:", err);
-      notify("Could not read PDF file.");
-    }
-  };
+  const handleUploadPdf = useCallback(
+    async (file: File) => {
+      try {
+        const { createPdfLoadingTask, readFileAsArrayBuffer } = await import(
+          "./lib/pdfLoader"
+        );
+        const buffer = await readFileAsArrayBuffer(file);
+        const loadingTask = createPdfLoadingTask(buffer);
+        const doc = await loadingTask.promise;
+        const numPages = Math.max(1, doc.numPages || 1);
+        await doc.cleanup();
+        await loadingTask.destroy();
+
+        const record: PdfDocumentRecord = {
+          id: `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: file.name.replace(/\.pdf$/i, "") || "Research Paper",
+          fileName: file.name || "document.pdf",
+          pageCount: numPages,
+          data: buffer,
+          annotations: [],
+          updatedAt: Date.now(),
+        };
+        setPdfs((prev) => [record, ...prev]);
+        setActivePdfId(record.id);
+        void savePdfToVault(record);
+        notify(`Loaded "${record.title}" (${numPages} page${numPages > 1 ? "s" : ""}).`);
+      } catch (err: unknown) {
+        console.error("PDF load error:", err);
+        const detail =
+          err instanceof Error && err.message ? ` (${err.message})` : "";
+        notify(`Could not open PDF file${detail}`);
+        throw err;
+      }
+    },
+    [notify]
+  );
 
   const handleUpdatePdfAnnotations = useCallback(
     (pdfId: string, annotations: PdfAnnotationItem[]) => {
@@ -1086,33 +1109,35 @@ export default function App() {
                   {/* Optional iPad Split-View PDF Companion */}
                   {splitPdfOpen && (
                     <div className="h-full overflow-hidden border-t lg:border-t-0 lg:border-l border-[#E2E6EC] dark:border-[#242B38]">
-                      <Suspense fallback={<ViewFallback />}>
-                        <PdfStudioView
-                          pdfs={pdfs}
-                          activePdfId={activePdfId}
-                          citations={citations}
-                          compact
-                          palmRejection={palmRejection}
-                          pencilDetected={pencilDetected}
-                          pencilSettings={pencilSettings}
-                          onTogglePalmRejection={handleTogglePalmRejection}
-                          onDetectedApplePencil={handleDetectedApplePencil}
-                          onGestureNotice={flashGestureHud}
-                          onToggleFullScreen={() => {
-                            setSplitPdfOpen(false);
-                            setActiveView("pdf");
-                            setIsPdfFullScreen(true);
-                          }}
-                          onSelectPdf={setActivePdfId}
-                          onUploadPdf={handleUploadPdf}
-                          onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
-                          onLinkPdfCitation={handleLinkPdfCitation}
-                          onExtractToNote={handleExtractPdfToNote}
-                          onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
-                          onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
-                          onCloseCompact={() => setSplitPdfOpen(false)}
-                        />
-                      </Suspense>
+                      <PdfErrorBoundary onUploadFallback={handleUploadPdf}>
+                        <Suspense fallback={<ViewFallback />}>
+                          <PdfStudioView
+                            pdfs={pdfs}
+                            activePdfId={activePdfId}
+                            citations={citations}
+                            compact
+                            palmRejection={palmRejection}
+                            pencilDetected={pencilDetected}
+                            pencilSettings={pencilSettings}
+                            onTogglePalmRejection={handleTogglePalmRejection}
+                            onDetectedApplePencil={handleDetectedApplePencil}
+                            onGestureNotice={flashGestureHud}
+                            onToggleFullScreen={() => {
+                              setSplitPdfOpen(false);
+                              setActiveView("pdf");
+                              setIsPdfFullScreen(true);
+                            }}
+                            onSelectPdf={setActivePdfId}
+                            onUploadPdf={handleUploadPdf}
+                            onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+                            onLinkPdfCitation={handleLinkPdfCitation}
+                            onExtractToNote={handleExtractPdfToNote}
+                            onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+                            onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
+                            onCloseCompact={() => setSplitPdfOpen(false)}
+                          />
+                        </Suspense>
+                      </PdfErrorBoundary>
                     </div>
                   )}
                 </div>
@@ -1168,28 +1193,30 @@ export default function App() {
           />
         </Suspense>
       ) : activeView === "pdf" ? (
-        <Suspense fallback={<ViewFallback />}>
-          <PdfStudioView
-            pdfs={pdfs}
-            activePdfId={activePdfId}
-            citations={citations}
-            isFullScreen={isPdfFullScreen}
-            palmRejection={palmRejection}
-            pencilDetected={pencilDetected}
-            pencilSettings={pencilSettings}
-            onTogglePalmRejection={handleTogglePalmRejection}
-            onDetectedApplePencil={handleDetectedApplePencil}
-            onGestureNotice={flashGestureHud}
-            onToggleFullScreen={() => setIsPdfFullScreen((f) => !f)}
-            onSelectPdf={setActivePdfId}
-            onUploadPdf={handleUploadPdf}
-            onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
-            onLinkPdfCitation={handleLinkPdfCitation}
-            onExtractToNote={handleExtractPdfToNote}
-            onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
-            onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
-          />
-        </Suspense>
+        <PdfErrorBoundary onUploadFallback={handleUploadPdf}>
+          <Suspense fallback={<ViewFallback />}>
+            <PdfStudioView
+              pdfs={pdfs}
+              activePdfId={activePdfId}
+              citations={citations}
+              isFullScreen={isPdfFullScreen}
+              palmRejection={palmRejection}
+              pencilDetected={pencilDetected}
+              pencilSettings={pencilSettings}
+              onTogglePalmRejection={handleTogglePalmRejection}
+              onDetectedApplePencil={handleDetectedApplePencil}
+              onGestureNotice={flashGestureHud}
+              onToggleFullScreen={() => setIsPdfFullScreen((f) => !f)}
+              onSelectPdf={setActivePdfId}
+              onUploadPdf={handleUploadPdf}
+              onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+              onLinkPdfCitation={handleLinkPdfCitation}
+              onExtractToNote={handleExtractPdfToNote}
+              onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+              onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
+            />
+          </Suspense>
+        </PdfErrorBoundary>
       ) : (
         <Suspense fallback={<ViewFallback />}>
           <CitationsView

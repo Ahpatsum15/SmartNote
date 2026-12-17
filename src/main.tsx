@@ -8,4 +8,8 @@ if (!Capacitor.isNativePlatform()) {
   registerSW({ immediate: true });
 }
 
+window.addEventListener("vite:preloadError", () => {
+  window.location.reload();
+});
+
 createRoot(document.getElementById("root")!).render(<App />);

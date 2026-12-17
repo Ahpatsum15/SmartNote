@@ -112,17 +112,26 @@ export async function loadLocalVault(): Promise<LoadedVault> {
       await txPut(db, STORE_CITATIONS, c);
     }
     await txPut(db, STORE_META, { key: "seeded", value: true });
-    // Lazily generate sample PDF without blocking initial notebook startup
-    void createSampleResearchPdf()
-      .then((samplePdf) => txPut(db, STORE_PDFS, samplePdf))
-      .catch(() => {});
+    try {
+      const samplePdf = await createSampleResearchPdf();
+      await txPut(db, STORE_PDFS, samplePdf);
+    } catch {
+      // Sample PDF is optional
+    }
   }
 
-  const [rawNotes, citations, pdfs] = await Promise.all([
+  const [rawNotes, citations, rawPdfs] = await Promise.all([
     txGetAll<ResearchNote>(db, STORE_NOTES),
     txGetAll<CitationEntry>(db, STORE_CITATIONS),
     txGetAll<PdfDocumentRecord>(db, STORE_PDFS),
   ]);
+
+  const pdfs: PdfDocumentRecord[] = rawPdfs
+    .filter((p) => Boolean(p && p.id && p.data))
+    .map((p) => ({
+      ...p,
+      annotations: Array.isArray(p.annotations) ? p.annotations : [],
+    }));
 
   const notes: ResearchNote[] = [];
   for (const n of rawNotes) {
@@ -164,8 +173,17 @@ export async function deleteCitationFromVault(citationId: string): Promise<void>
 }
 
 export async function savePdfToVault(pdf: PdfDocumentRecord): Promise<void> {
-  const db = await openVaultDb();
-  await txPut(db, STORE_PDFS, pdf);
+  try {
+    const db = await Promise.race([
+      openVaultDb(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("IndexedDB open timed out")), 4000)
+      ),
+    ]);
+    await txPut(db, STORE_PDFS, pdf);
+  } catch (err) {
+    console.warn("Could not persist PDF to IndexedDB (continuing in memory):", err);
+  }
 }
 
 export async function deletePdfFromVault(pdfId: string): Promise<void> {

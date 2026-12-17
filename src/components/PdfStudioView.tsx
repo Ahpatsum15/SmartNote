@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import * as pdfjsLib from "pdfjs-dist";
-import pdfWorkerUrl from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import {
+  AlertTriangle,
   ArrowUpRight,
   BookOpenCheck,
   Check,
@@ -42,6 +41,12 @@ import {
   PdfDocumentRecord,
 } from "../types/vault";
 import {
+  computeSafeCanvasDpr,
+  createPdfLoadingTask,
+  type PDFDocumentProxy,
+  type RenderTask,
+} from "../lib/pdfLoader";
+import {
   detectScratchOut,
   drawInkStroke,
   drawInkStrokes,
@@ -59,8 +64,6 @@ import {
 } from "../lib/aiClient";
 import { AiProviderModal } from "./AiProviderModal";
 import { LatexMath } from "./LatexMath";
-
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 type PdfTool = "select" | "marker" | "highlight" | "ask-ai" | "note" | "ink" | "eraser";
 type NormRect = { x: number; y: number; w: number; h: number };
@@ -471,6 +474,12 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
     rect: NormRect;
   } | null>(null);
 
+  // Upload, rendering & error states (eliminates silent white screens!)
+  const [isUploadingPdf, setIsUploadingPdf] = useState<boolean>(false);
+  const [isRenderingFirstPage, setIsRenderingFirstPage] = useState<boolean>(false);
+  const [pdfRenderError, setPdfRenderError] = useState<string | null>(null);
+  const [isDragOverPdf, setIsDragOverPdf] = useState<boolean>(false);
+
   // Whole-document context indexing & AI Area Tutor state
   const [indexedPagesCount, setIndexedPagesCount] = useState<number>(0);
   const [isIndexingDoc, setIsIndexingDoc] = useState<boolean>(false);
@@ -495,7 +504,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const aiChatEndRef = useRef<HTMLDivElement | null>(null);
 
-  const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
+  const pdfDocRef = useRef<PDFDocumentProxy | null>(null);
   const fullDocPagesRef = useRef<Map<number, string>>(new Map());
   const textBoxesRef = useRef<ExtractedTextBox[]>([]);
   const currentPageTextRef = useRef<string>("");
@@ -546,9 +555,31 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
     setAiRegion(null);
     setAiMessages([]);
     setAiError(null);
+    setPdfRenderError(null);
     setUndoStack([]);
     setRedoStack([]);
   }, [activePdf?.id]);
+
+  const triggerPdfFileUpload = useCallback(
+    async (file: File) => {
+      if (!file) return;
+      setIsUploadingPdf(true);
+      setPdfRenderError(null);
+      setShowLibraryDrawer(false);
+      try {
+        await onUploadPdf(file);
+      } catch (err: unknown) {
+        setPdfRenderError(
+          err instanceof Error
+            ? err.message
+            : "Could not open this PDF file. Please verify it is a valid, unencrypted PDF."
+        );
+      } finally {
+        setIsUploadingPdf(false);
+      }
+    },
+    [onUploadPdf]
+  );
 
   const pageAnnotations = useMemo(
     () => (activePdf?.annotations ?? []).filter((a) => a.page === pageNum),
@@ -590,12 +621,24 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   useEffect(() => {
     if (!activePdf) return;
     let cancelled = false;
+    let loadingTask: ReturnType<typeof createPdfLoadingTask> | null = null;
     fullDocPagesRef.current = new Map();
     setIndexedPagesCount(0);
     setIsIndexingDoc(true);
+    setIsRenderingFirstPage(true);
+    setPdfRenderError(null);
 
-    const copy = activePdf.data.slice(0);
-    const loadingTask = pdfjsLib.getDocument({ data: copy });
+    try {
+      loadingTask = createPdfLoadingTask(activePdf.data);
+    } catch (err: unknown) {
+      console.error("Invalid PDF data buffer:", err);
+      setPdfRenderError(
+        err instanceof Error ? err.message : "Stored PDF data could not be read."
+      );
+      setIsIndexingDoc(false);
+      setIsRenderingFirstPage(false);
+      return;
+    }
 
     loadingTask.promise
       .then(async (doc) => {
@@ -604,8 +647,11 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
           return;
         }
         pdfDocRef.current = doc;
-        setTotalPages(doc.numPages);
+        setTotalPages(Math.max(1, doc.numPages || 1));
         setDocReadyVersion((v) => v + 1);
+
+        // Give Page 1 priority on the main/worker pipeline so the page paints immediately!
+        await new Promise((r) => setTimeout(r, 180));
 
         for (let p = 1; p <= doc.numPages; p++) {
           if (cancelled) return;
@@ -620,18 +666,31 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
               .replace(/\s+/g, " ")
               .trim();
             fullDocPagesRef.current.set(p, text);
-            setIndexedPagesCount(p);
+            if (p === 1 || p === doc.numPages || p % 4 === 0) {
+              setIndexedPagesCount(p);
+            }
+            // Yield briefly so scrolling & Apple Pencil drawing remain 240Hz butter-smooth
+            await new Promise((r) => setTimeout(r, 12));
           } catch {
             // Skip unreadable page
           }
         }
         if (!cancelled) {
+          setIndexedPagesCount(doc.numPages);
           setIsIndexingDoc(false);
         }
       })
-      .catch((err) => {
+      .catch((err: unknown) => {
         console.error("Failed to open PDF document:", err);
-        if (!cancelled) setIsIndexingDoc(false);
+        if (!cancelled) {
+          setIsIndexingDoc(false);
+          setIsRenderingFirstPage(false);
+          setPdfRenderError(
+            err instanceof Error
+              ? err.message
+              : "Could not parse PDF document. Password-protected or corrupted PDFs cannot be rendered."
+          );
+        }
       });
 
     return () => {
@@ -639,7 +698,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
       const prev = pdfDocRef.current;
       pdfDocRef.current = null;
       if (prev) void prev.cleanup();
-      void loadingTask.destroy();
+      if (loadingTask) void loadingTask.destroy();
     };
   }, [activePdf?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -649,9 +708,9 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
 
   useEffect(() => {
     const doc = pdfDocRef.current;
-    if (!doc || !activePdf) return;
+    if (!doc || !activePdf?.id) return;
     let cancelled = false;
-    let renderTask: pdfjsLib.RenderTask | null = null;
+    let renderTask: RenderTask | null = null;
 
     const renderCurrentPage = async () => {
       try {
@@ -660,22 +719,48 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
         if (cancelled) return;
 
         const viewport = page.getViewport({ scale });
-        const canvas = pdfCanvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        const dpr = computeSafeCanvasDpr(viewport.width, viewport.height);
+        const pixelW = Math.max(1, Math.floor(viewport.width * dpr));
+        const pixelH = Math.max(1, Math.floor(viewport.height * dpr));
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${viewport.width}px`;
-        canvas.style.height = `${viewport.height}px`;
-        setPageSizeCss({ w: viewport.width, h: viewport.height });
+        // Render onto a fresh offscreen staging canvas first so:
+        // 1. Overlapping zoom/page turns never hit PDF.js's `#canvasInUse` exception, AND
+        // 2. The visible canvas never flashes blank white while rendering!
+        const staging = document.createElement("canvas");
+        staging.width = pixelW;
+        staging.height = pixelH;
+        const stagingCtx = staging.getContext("2d", { alpha: false });
+        if (!stagingCtx) {
+          throw new Error("Browser ran out of 2D canvas memory. Try zooming out slightly.");
+        }
 
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        renderTask = page.render({ canvasContext: ctx, viewport, canvas });
+        renderTask = page.render({
+          canvasContext: stagingCtx,
+          canvas: staging,
+          viewport,
+          transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined,
+          background: "#FFFFFF",
+        });
         await renderTask.promise;
         if (cancelled) return;
+
+        const targetCanvas = pdfCanvasRef.current;
+        if (!targetCanvas) return;
+        const targetCtx = targetCanvas.getContext("2d", { alpha: false });
+        if (!targetCtx) return;
+
+        if (targetCanvas.width !== pixelW || targetCanvas.height !== pixelH) {
+          targetCanvas.width = pixelW;
+          targetCanvas.height = pixelH;
+        }
+        targetCanvas.style.width = `${viewport.width}px`;
+        targetCanvas.style.height = `${viewport.height}px`;
+        targetCtx.setTransform(1, 0, 0, 1, 0, 0);
+        targetCtx.drawImage(staging, 0, 0);
+
+        setPageSizeCss({ w: viewport.width, h: viewport.height });
+        setIsRenderingFirstPage(false);
+        setPdfRenderError(null);
 
         const textContent = await page.getTextContent();
         if (cancelled) return;
@@ -704,9 +789,17 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
         if (!fullDocPagesRef.current.has(safePage) && joinedPage) {
           fullDocPagesRef.current.set(safePage, joinedPage);
         }
-      } catch (err) {
+      } catch (err: unknown) {
         if ((err as { name?: string })?.name !== "RenderingCancelledException") {
           console.error("Failed to render PDF page:", err);
+          if (!cancelled) {
+            setIsRenderingFirstPage(false);
+            setPdfRenderError(
+              err instanceof Error
+                ? err.message
+                : "Failed to render this PDF page."
+            );
+          }
         }
       }
     };
@@ -716,7 +809,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
       cancelled = true;
       renderTask?.cancel();
     };
-  }, [activePdf, pageNum, scale, docReadyVersion]);
+  }, [activePdf?.id, pageNum, scale, docReadyVersion]);
 
   /* ------------------------------------------------------------------------ */
   /* 3. Cached Static Layers + Desynchronized 240Hz Wet Ink Layer             */
@@ -751,7 +844,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
     if (!markerCtx || !inkCtx) return;
 
     const { pageSizeCss: sz, pageAnnotations: anns } = stateRef.current;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const dpr = computeSafeCanvasDpr(sz.w, sz.h);
     const targetW = Math.max(1, Math.round(sz.w * dpr));
     const targetH = Math.max(1, Math.round(sz.h * dpr));
 
@@ -817,7 +910,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
       penWidth: pWidth,
     } = stateRef.current;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const dpr = computeSafeCanvasDpr(sz.w, sz.h);
     const targetW = Math.max(1, Math.round(sz.w * dpr));
     const targetH = Math.max(1, Math.round(sz.h * dpr));
     if (wetCanvas.width !== targetW || wetCanvas.height !== targetH) {
@@ -2021,7 +2114,59 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   const isFluorescentTool = tool === "marker" || tool === "highlight";
 
   return (
-    <div className="relative flex flex-1 h-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117]">
+    <div
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes("Files")) {
+          e.preventDefault();
+          setIsDragOverPdf(true);
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) {
+          setIsDragOverPdf(false);
+        }
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setIsDragOverPdf(false);
+        const dropped = Array.from(e.dataTransfer?.files ?? []).find(
+          (f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name)
+        );
+        if (dropped) {
+          void triggerPdfFileUpload(dropped);
+        }
+      }}
+      className="relative flex flex-1 h-full overflow-hidden bg-[#F6F7F9] dark:bg-[#0E1117]"
+    >
+      {/* Single Root File Input (never inside display:none; resets input AFTER reading bytes!) */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        className="sr-only"
+        onChange={async (e) => {
+          const input = e.currentTarget;
+          const f = input.files?.[0];
+          try {
+            if (f) {
+              await triggerPdfFileUpload(f);
+            }
+          } finally {
+            input.value = "";
+          }
+        }}
+      />
+
+      {isDragOverPdf && (
+        <div className="fixed inset-0 z-50 bg-blue-950/50 backdrop-blur-xs flex items-center justify-center p-6 pointer-events-none">
+          <div className="px-6 py-5 rounded-2xl bg-white dark:bg-[#11161F] border-2 border-dashed border-[#254EDB] shadow-2xl flex items-center gap-3">
+            <Upload className="w-5 h-5 text-[#254EDB]" />
+            <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+              Drop Research PDF to Open in PDF Studio
+            </span>
+          </div>
+        </div>
+      )}
       {showLibraryDrawer && (
         <div
           onClick={() => setShowLibraryDrawer(false)}
@@ -2054,11 +2199,16 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
           <div className="flex items-center gap-1">
             <button
               type="button"
+              disabled={isUploadingPdf}
               onClick={() => fileInputRef.current?.click()}
-              className="min-h-[34px] px-2.5 rounded-lg bg-[#254EDB] text-white text-xs font-medium hover:bg-[#1E40AF] flex items-center gap-1.5"
+              className="min-h-[34px] px-2.5 rounded-lg bg-[#254EDB] text-white text-xs font-medium hover:bg-[#1E40AF] disabled:opacity-50 flex items-center gap-1.5"
             >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Upload</span>
+              {isUploadingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Upload className="w-3.5 h-3.5" />
+              )}
+              <span>{isUploadingPdf ? "Opening…" : "Upload"}</span>
             </button>
             {showLibraryDrawer && (
               <button
@@ -2070,17 +2220,6 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
               </button>
             )}
           </div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="application/pdf"
-            className="hidden"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void onUploadPdf(f);
-              e.target.value = "";
-            }}
-          />
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-1">
@@ -2141,9 +2280,26 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
                 className={`min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 ${
                   compact || isFullScreen ? "" : "md:hidden"
                 }`}
-                title="Choose or Upload PDF"
+                title="Open PDF Library"
               >
                 <FolderOpen className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                disabled={isUploadingPdf}
+                onClick={() => fileInputRef.current?.click()}
+                className={`min-h-[36px] px-2.5 flex items-center gap-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/40 text-[#254EDB] dark:text-[#60A5FA] border border-blue-200/70 dark:border-blue-800/60 text-xs font-semibold hover:bg-blue-100/80 dark:hover:bg-blue-900/40 disabled:opacity-50 whitespace-nowrap ${
+                  compact || isFullScreen ? "" : "md:hidden"
+                }`}
+                title="Upload Research PDF"
+              >
+                {isUploadingPdf ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Upload className="w-3.5 h-3.5" />
+                )}
+                <span>Upload</span>
               </button>
 
               <button
@@ -2575,8 +2731,50 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
             isFullScreen ? "p-2 sm:p-4" : "p-3 sm:p-5"
           }`}
         >
-          {activePdf ? (
-            <div className="relative inline-block shadow-md border border-slate-300 dark:border-slate-700 bg-white select-none">
+          {pdfRenderError ? (
+            <div className="max-w-md w-full mt-10 rounded-2xl bg-white dark:bg-[#11161F] border border-rose-200 dark:border-rose-900/60 shadow-lg p-6 text-center space-y-3">
+              <div className="w-10 h-10 mx-auto rounded-full bg-rose-100 dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  Could Not Render PDF
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  {pdfRenderError}
+                </p>
+              </div>
+              <div className="flex items-center justify-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPdfRenderError(null);
+                    setDocReadyVersion((v) => v + 1);
+                  }}
+                  className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  Retry Render
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="min-h-[36px] px-3.5 rounded-xl bg-[#254EDB] text-white text-xs font-semibold hover:bg-[#1E40AF] flex items-center gap-1.5"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Upload Another PDF</span>
+                </button>
+              </div>
+            </div>
+          ) : activePdf ? (
+            <div className="relative inline-block shadow-md border border-slate-300 dark:border-slate-700 bg-white select-none min-w-[260px] min-h-[260px]">
+              {(isUploadingPdf || isRenderingFirstPage) && (
+                <div className="absolute inset-0 z-20 bg-white/85 dark:bg-[#11161F]/85 backdrop-blur-2xs flex flex-col items-center justify-center gap-2">
+                  <Loader2 className="w-6 h-6 text-[#254EDB] animate-spin" />
+                  <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                    {isUploadingPdf ? "Reading PDF file…" : "Rendering PDF page…"}
+                  </span>
+                </div>
+              )}
               <canvas ref={pdfCanvasRef} className="block" />
 
               {/* Layer 1: Fluorescent Area Highlights SVG (True Multiply Blend) */}
@@ -2736,8 +2934,32 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
               )}
             </div>
           ) : (
-            <div className="text-sm text-slate-400 mt-12">
-              Upload a PDF paper to begin fluorescent highlighting &amp; AI reading.
+            <div className="max-w-md w-full mt-12 rounded-2xl bg-white dark:bg-[#11161F] border border-dashed border-slate-300 dark:border-slate-700 p-8 text-center space-y-3 shadow-xs">
+              <div className="w-11 h-11 mx-auto rounded-full bg-blue-50 dark:bg-blue-950/40 text-[#254EDB] dark:text-[#60A5FA] flex items-center justify-center">
+                {isUploadingPdf ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <Upload className="w-5 h-5" />
+                )}
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  {isUploadingPdf ? "Opening Research PDF…" : "Open a Research PDF"}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Upload or drag &amp; drop any PDF paper to highlight with true fluorescent ink and
+                  ask context-aware AI questions across the entire document.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isUploadingPdf}
+                onClick={() => fileInputRef.current?.click()}
+                className="min-h-[40px] px-4 mx-auto rounded-xl bg-[#254EDB] text-white text-xs font-semibold hover:bg-[#1E40AF] disabled:opacity-50 flex items-center gap-2"
+              >
+                <Upload className="w-4 h-4" />
+                <span>Choose PDF File</span>
+              </button>
             </div>
           )}
 
