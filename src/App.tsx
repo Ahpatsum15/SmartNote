@@ -58,14 +58,14 @@ import { SemanticSearchModal } from "./components/SemanticSearchModal";
 import { ShareExportModal } from "./components/ShareExportModal";
 import { OpenOnIpadModal, PWAInstallTrigger } from "./components/OpenOnIpadModal";
 import { PdfErrorBoundary } from "./components/PdfErrorBoundary";
+import { PdfStudioView } from "./components/PdfStudioView";
 import { useOnlineStatus } from "./hooks/usePWAInstall";
 
-// Heavy views are code-split so the first paint on iPad downloads far less JavaScript.
+// Secondary views remain code-split; PdfStudioView is bundled directly so clicking
+// "PDF Studio" or "Split PDF" opens the workspace instantaneously in 0ms (offline or online),
+// while the heavy PDF.js engine loads asynchronously inside the mounted view.
 const GraphView = lazy(() =>
   import("./components/GraphView").then((m) => ({ default: m.GraphView }))
-);
-const PdfStudioView = lazy(() =>
-  import("./components/PdfStudioView").then((m) => ({ default: m.PdfStudioView }))
 );
 const CitationsView = lazy(() =>
   import("./components/CitationsView").then((m) => ({ default: m.CitationsView }))
@@ -79,7 +79,30 @@ export default function App() {
   const [notes, setNotes] = useState<ResearchNote[]>([]);
   const [citations, setCitations] = useState<CitationEntry[]>([]);
   const [pdfs, setPdfs] = useState<PdfDocumentRecord[]>([]);
-  const [activeView, setActiveView] = useState<WorkspaceView>("notebook");
+  const [activeView, setActiveView] = useState<WorkspaceView>(() => {
+    try {
+      const saved = sessionStorage.getItem("smartnote_active_view");
+      if (
+        saved === "notebook" ||
+        saved === "graph" ||
+        saved === "pdf" ||
+        saved === "citations"
+      ) {
+        return saved;
+      }
+    } catch {
+      // ignore
+    }
+    return "notebook";
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem("smartnote_active_view", activeView);
+    } catch {
+      // ignore
+    }
+  }, [activeView]);
   const [activeNoteId, setActiveNoteId] = useState<string>("");
   const [activePdfId, setActivePdfId] = useState<string>("");
   const [citationSearchFocus, setCitationSearchFocus] = useState<string>("");
@@ -1110,33 +1133,31 @@ export default function App() {
                   {splitPdfOpen && (
                     <div className="h-full overflow-hidden border-t lg:border-t-0 lg:border-l border-[#E2E6EC] dark:border-[#242B38]">
                       <PdfErrorBoundary onUploadFallback={handleUploadPdf}>
-                        <Suspense fallback={<ViewFallback />}>
-                          <PdfStudioView
-                            pdfs={pdfs}
-                            activePdfId={activePdfId}
-                            citations={citations}
-                            compact
-                            palmRejection={palmRejection}
-                            pencilDetected={pencilDetected}
-                            pencilSettings={pencilSettings}
-                            onTogglePalmRejection={handleTogglePalmRejection}
-                            onDetectedApplePencil={handleDetectedApplePencil}
-                            onGestureNotice={flashGestureHud}
-                            onToggleFullScreen={() => {
-                              setSplitPdfOpen(false);
-                              setActiveView("pdf");
-                              setIsPdfFullScreen(true);
-                            }}
-                            onSelectPdf={setActivePdfId}
-                            onUploadPdf={handleUploadPdf}
-                            onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
-                            onLinkPdfCitation={handleLinkPdfCitation}
-                            onExtractToNote={handleExtractPdfToNote}
-                            onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
-                            onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
-                            onCloseCompact={() => setSplitPdfOpen(false)}
-                          />
-                        </Suspense>
+                        <PdfStudioView
+                          pdfs={pdfs}
+                          activePdfId={activePdfId}
+                          citations={citations}
+                          compact
+                          palmRejection={palmRejection}
+                          pencilDetected={pencilDetected}
+                          pencilSettings={pencilSettings}
+                          onTogglePalmRejection={handleTogglePalmRejection}
+                          onDetectedApplePencil={handleDetectedApplePencil}
+                          onGestureNotice={flashGestureHud}
+                          onToggleFullScreen={() => {
+                            setSplitPdfOpen(false);
+                            setActiveView("pdf");
+                            setIsPdfFullScreen(true);
+                          }}
+                          onSelectPdf={setActivePdfId}
+                          onUploadPdf={handleUploadPdf}
+                          onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+                          onLinkPdfCitation={handleLinkPdfCitation}
+                          onExtractToNote={handleExtractPdfToNote}
+                          onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+                          onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
+                          onCloseCompact={() => setSplitPdfOpen(false)}
+                        />
                       </PdfErrorBoundary>
                     </div>
                   )}
@@ -1194,28 +1215,26 @@ export default function App() {
         </Suspense>
       ) : activeView === "pdf" ? (
         <PdfErrorBoundary onUploadFallback={handleUploadPdf}>
-          <Suspense fallback={<ViewFallback />}>
-            <PdfStudioView
-              pdfs={pdfs}
-              activePdfId={activePdfId}
-              citations={citations}
-              isFullScreen={isPdfFullScreen}
-              palmRejection={palmRejection}
-              pencilDetected={pencilDetected}
-              pencilSettings={pencilSettings}
-              onTogglePalmRejection={handleTogglePalmRejection}
-              onDetectedApplePencil={handleDetectedApplePencil}
-              onGestureNotice={flashGestureHud}
-              onToggleFullScreen={() => setIsPdfFullScreen((f) => !f)}
-              onSelectPdf={setActivePdfId}
-              onUploadPdf={handleUploadPdf}
-              onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
-              onLinkPdfCitation={handleLinkPdfCitation}
-              onExtractToNote={handleExtractPdfToNote}
-              onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
-              onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
-            />
-          </Suspense>
+          <PdfStudioView
+            pdfs={pdfs}
+            activePdfId={activePdfId}
+            citations={citations}
+            isFullScreen={isPdfFullScreen}
+            palmRejection={palmRejection}
+            pencilDetected={pencilDetected}
+            pencilSettings={pencilSettings}
+            onTogglePalmRejection={handleTogglePalmRejection}
+            onDetectedApplePencil={handleDetectedApplePencil}
+            onGestureNotice={flashGestureHud}
+            onToggleFullScreen={() => setIsPdfFullScreen((f) => !f)}
+            onSelectPdf={setActivePdfId}
+            onUploadPdf={handleUploadPdf}
+            onUpdatePdfAnnotations={handleUpdatePdfAnnotations}
+            onLinkPdfCitation={handleLinkPdfCitation}
+            onExtractToNote={handleExtractPdfToNote}
+            onSendExcerptToNote={handleSendPdfExcerptToActiveNote}
+            onAppendMarkdownToNote={handleAppendMarkdownToActiveNote}
+          />
         </PdfErrorBoundary>
       ) : (
         <Suspense fallback={<ViewFallback />}>

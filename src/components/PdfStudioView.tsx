@@ -40,12 +40,7 @@ import {
   PdfAnnotationItem,
   PdfDocumentRecord,
 } from "../types/vault";
-import {
-  computeSafeCanvasDpr,
-  createPdfLoadingTask,
-  type PDFDocumentProxy,
-  type RenderTask,
-} from "../lib/pdfLoader";
+import type { PDFDocumentProxy, RenderTask } from "../lib/pdfLoader";
 import {
   detectScratchOut,
   drawInkStroke,
@@ -115,6 +110,15 @@ export interface PdfStudioViewProps {
 
 const PDF_VIRTUAL_W = 1000;
 const PDF_ERASER_RADIUS = 18;
+
+function computeSafeCanvasDpr(cssWidth: number, cssHeight: number, maxDpr = 2.25): number {
+  const rawDpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  const capped = Math.min(rawDpr, maxDpr);
+  const MAX_CANVAS_PIXELS = 11_500_000;
+  const area = Math.max(1, cssWidth * cssHeight);
+  const maxSafeByArea = Math.sqrt(MAX_CANVAS_PIXELS / area);
+  return Math.max(0.75, Math.min(capped, maxSafeByArea));
+}
 
 export const FLUORESCENT_SWATCHES = [
   { label: "Fluorescent Yellow", value: "#FFEA00" },
@@ -478,6 +482,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   const [isUploadingPdf, setIsUploadingPdf] = useState<boolean>(false);
   const [isRenderingFirstPage, setIsRenderingFirstPage] = useState<boolean>(false);
   const [pdfRenderError, setPdfRenderError] = useState<string | null>(null);
+  const [reloadNonce, setReloadNonce] = useState<number>(0);
   const [isDragOverPdf, setIsDragOverPdf] = useState<boolean>(false);
 
   // Whole-document context indexing & AI Area Tutor state
@@ -621,27 +626,20 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
   useEffect(() => {
     if (!activePdf) return;
     let cancelled = false;
-    let loadingTask: ReturnType<typeof createPdfLoadingTask> | null = null;
+    let loadingTask: { promise: Promise<PDFDocumentProxy>; destroy: () => Promise<void> } | null =
+      null;
     fullDocPagesRef.current = new Map();
     setIndexedPagesCount(0);
     setIsIndexingDoc(true);
     setIsRenderingFirstPage(true);
     setPdfRenderError(null);
 
-    try {
-      loadingTask = createPdfLoadingTask(activePdf.data);
-    } catch (err: unknown) {
-      console.error("Invalid PDF data buffer:", err);
-      setPdfRenderError(
-        err instanceof Error ? err.message : "Stored PDF data could not be read."
-      );
-      setIsIndexingDoc(false);
-      setIsRenderingFirstPage(false);
-      return;
-    }
-
-    loadingTask.promise
-      .then(async (doc) => {
+    const openAndIndex = async () => {
+      try {
+        const { createPdfLoadingTask } = await import("../lib/pdfLoader");
+        if (cancelled) return;
+        loadingTask = createPdfLoadingTask(activePdf.data);
+        const doc = await loadingTask.promise;
         if (cancelled) {
           void doc.cleanup();
           return;
@@ -679,8 +677,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
           setIndexedPagesCount(doc.numPages);
           setIsIndexingDoc(false);
         }
-      })
-      .catch((err: unknown) => {
+      } catch (err: unknown) {
         console.error("Failed to open PDF document:", err);
         if (!cancelled) {
           setIsIndexingDoc(false);
@@ -691,7 +688,10 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
               : "Could not parse PDF document. Password-protected or corrupted PDFs cannot be rendered."
           );
         }
-      });
+      }
+    };
+
+    void openAndIndex();
 
     return () => {
       cancelled = true;
@@ -700,7 +700,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
       if (prev) void prev.cleanup();
       if (loadingTask) void loadingTask.destroy();
     };
-  }, [activePdf?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activePdf?.id, reloadNonce]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ------------------------------------------------------------------------ */
   /* 2. Render Current PDF Page & Extract Normalized Text Boxes               */
@@ -2749,7 +2749,7 @@ export const PdfStudioView: React.FC<PdfStudioViewProps> = ({
                   type="button"
                   onClick={() => {
                     setPdfRenderError(null);
-                    setDocReadyVersion((v) => v + 1);
+                    setReloadNonce((n) => n + 1);
                   }}
                   className="min-h-[36px] px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
                 >

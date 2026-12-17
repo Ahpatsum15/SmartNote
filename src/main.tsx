@@ -1,3 +1,4 @@
+import "./lib/pdfPolyfills";
 import { createRoot } from "react-dom/client";
 import { Capacitor } from "@capacitor/core";
 import { registerSW } from "virtual:pwa-register";
@@ -8,8 +9,15 @@ if (!Capacitor.isNativePlatform()) {
   registerSW({ immediate: true });
 }
 
-window.addEventListener("vite:preloadError", () => {
-  window.location.reload();
+// Guarded one-shot recovery if a lazy chunk 404s after a new PWA deploy (never loops!)
+window.addEventListener("vite:preloadError", (event) => {
+  const key = "smartnote_chunk_reload_ts";
+  const last = Number(sessionStorage.getItem(key) || "0");
+  if (Date.now() - last > 15000) {
+    event.preventDefault();
+    sessionStorage.setItem(key, String(Date.now()));
+    window.location.reload();
+  }
 });
 
 createRoot(document.getElementById("root")!).render(<App />);

@@ -115,6 +115,7 @@ export default defineConfig(() => {
         output: {
           manualChunks(id: string) {
             if (!id.includes('node_modules')) return undefined;
+            if (id.includes('pdf.worker')) return 'pdfjs-worker';
             if (id.includes('pdfjs-dist')) return 'pdfjs';
             if (id.includes('jspdf') || id.includes('html2canvas') || id.includes('dompurify')) return 'jspdf';
             if (id.includes('katex')) return 'katex';

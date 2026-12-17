@@ -1,4 +1,3 @@
-import "./pdfPolyfills";
 import * as pdfjsLib from "pdfjs-dist/legacy/build/pdf.mjs";
 // @ts-expect-error -- pdf.worker.min.mjs exports WorkerMessageHandler without a separate .d.ts
 import * as pdfjsWorkerModule from "pdfjs-dist/legacy/build/pdf.worker.min.mjs";
