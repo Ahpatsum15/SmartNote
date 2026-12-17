@@ -545,6 +545,10 @@ async function startServer() {
       ".svg": "image/svg+xml",
       ".json": "application/json; charset=utf-8",
       ".webmanifest": "application/manifest+json; charset=utf-8",
+      ".wasm": "application/wasm",
+      ".bcmap": "application/octet-stream",
+      ".pfb": "application/octet-stream",
+      ".icc": "application/vnd.iccprofile",
     };
 
     // High-speed in-memory Gzip middleware (cuts bundle transfer size by ~75% over mobile/tunnel!)

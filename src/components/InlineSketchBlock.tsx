@@ -351,19 +351,29 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
   /* Undo / Redo & OCR Actions                                              */
   /* ---------------------------------------------------------------------- */
 
-  const commitStrokes = useCallback(
-    (nextStrokes: InkStroke[], nextHeight?: number) => {
-      const cur = stateRef.current.sketch;
-      setUndoStack((u) => [...u.slice(-29), cur.strokes]);
-      setRedoStack([]);
-      onChangeSketch({
-        ...cur,
-        height: nextHeight ?? stateRef.current.liveHeight,
-        strokes: nextStrokes,
-      });
-    },
-    [onChangeSketch]
-  );
+  // Keep parent callback props in a ref so inline arrow handlers passed by BearNoteEditor
+  // never invalidate handleUndo/handleRedo/notifyActive and trigger an infinite update loop.
+  const callbacksRef = useRef({
+    onActivate,
+    onChangeSketch,
+    onRunSketchOcr,
+  });
+  callbacksRef.current = {
+    onActivate,
+    onChangeSketch,
+    onRunSketchOcr,
+  };
+
+  const commitStrokes = useCallback((nextStrokes: InkStroke[], nextHeight?: number) => {
+    const cur = stateRef.current.sketch;
+    setUndoStack((u) => [...u.slice(-29), cur.strokes]);
+    setRedoStack([]);
+    callbacksRef.current.onChangeSketch({
+      ...cur,
+      height: nextHeight ?? stateRef.current.liveHeight,
+      strokes: nextStrokes,
+    });
+  }, []);
 
   const handleUndo = useCallback(() => {
     setUndoStack((u) => {
@@ -372,10 +382,10 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
       const cur = stateRef.current.sketch;
       setRedoStack((r) => [...r, cur.strokes]);
       setSelectedIds(new Set());
-      onChangeSketch({ ...cur, strokes: prev });
+      callbacksRef.current.onChangeSketch({ ...cur, strokes: prev });
       return u.slice(0, -1);
     });
-  }, [onChangeSketch]);
+  }, []);
 
   const handleRedo = useCallback(() => {
     setRedoStack((r) => {
@@ -384,10 +394,10 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
       const cur = stateRef.current.sketch;
       setUndoStack((u) => [...u, cur.strokes]);
       setSelectedIds(new Set());
-      onChangeSketch({ ...cur, strokes: next });
+      callbacksRef.current.onChangeSketch({ ...cur, strokes: next });
       return r.slice(0, -1);
     });
-  }, [onChangeSketch]);
+  }, []);
 
   const renderStrokesToPng = useCallback((targetStrokes: InkStroke[]): string | null => {
     if (targetStrokes.length === 0) return null;
@@ -421,32 +431,31 @@ export const InlineSketchBlock: React.FC<InlineSketchBlockProps> = ({
           : cur.strokes;
       const png = renderStrokesToPng(list);
       if (!png) return;
-      await onRunSketchOcr(png, true);
+      await callbacksRef.current.onRunSketchOcr(png, true);
     },
-    [onRunSketchOcr, renderStrokesToPng]
+    [renderStrokesToPng]
   );
+
+  const runOcrToMarkdown = useCallback(() => {
+    void triggerOcr(false);
+  }, [triggerOcr]);
+
+  const canUndo = undoStack.length > 0;
+  const canRedo = redoStack.length > 0;
+  const strokeCount = sketch.strokes.length;
 
   // Keep parent controller synced whenever this sketch is active
   const notifyActive = useCallback(() => {
-    onActivate({
+    callbacksRef.current.onActivate({
       sketchId: sketch.id,
-      canUndo: undoStack.length > 0,
-      canRedo: redoStack.length > 0,
-      strokeCount: sketch.strokes.length,
+      canUndo,
+      canRedo,
+      strokeCount,
       undo: handleUndo,
       redo: handleRedo,
-      runOcrToMarkdown: () => void triggerOcr(false),
+      runOcrToMarkdown,
     });
-  }, [
-    onActivate,
-    sketch.id,
-    sketch.strokes.length,
-    undoStack.length,
-    redoStack.length,
-    handleUndo,
-    handleRedo,
-    triggerOcr,
-  ]);
+  }, [sketch.id, canUndo, canRedo, strokeCount, handleUndo, handleRedo, runOcrToMarkdown]);
 
   useEffect(() => {
     if (isActive) notifyActive();

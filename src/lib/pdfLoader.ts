@@ -77,12 +77,51 @@ export async function readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
 }
 
 /**
- * Opens a PDF document reliably across HTTP(S), PWA Service Workers, and Capacitor iOS.
+ * Resolves a trailing-slash base URL for bundled PDF.js runtime assets (`wasm`, `cmaps`,
+ * `standard_fonts`, `iccs`) so decoders work cleanly on localhost, subpath deploys,
+ * HTTPS tunnels, offline PWAs, and Capacitor iOS (`capacitor://localhost`).
+ */
+export function resolvePdfAssetBaseUrl(
+  subpath: "wasm" | "cmaps" | "standard_fonts" | "iccs"
+): string {
+  const rawBase =
+    (typeof import.meta !== "undefined" && import.meta.env?.BASE_URL) || "/";
+  const normalizedBase = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
+  const rel = `${normalizedBase}pdfjs/${subpath}/`;
+
+  if (typeof document !== "undefined" && document.baseURI) {
+    try {
+      const resolved = new URL(rel, document.baseURI).href;
+      return resolved.endsWith("/") ? resolved : `${resolved}/`;
+    } catch {
+      // Fall through to window.location.href
+    }
+  }
+  if (typeof window !== "undefined" && window.location?.href) {
+    try {
+      const resolved = new URL(rel, window.location.href).href;
+      return resolved.endsWith("/") ? resolved : `${resolved}/`;
+    } catch {
+      // Fall through to relative path
+    }
+  }
+  return rel;
+}
+
+/**
+ * Opens a PDF document reliably across HTTP(S), PWA Service Workers, and Capacitor iOS,
+ * including legacy scanned papers using CCITTFaxDecode, JBIG2Decode, JPXDecode (JPEG2000),
+ * ICC color profiles, CMaps, and non-embedded PostScript Standard 14 fonts.
  */
 export function createPdfLoadingTask(raw: ArrayBuffer | ArrayBufferView) {
   const bytes = clonePdfBytes(raw);
   return pdfjsLib.getDocument({
     data: bytes,
+    wasmUrl: resolvePdfAssetBaseUrl("wasm"),
+    cMapUrl: resolvePdfAssetBaseUrl("cmaps"),
+    cMapPacked: true,
+    standardFontDataUrl: resolvePdfAssetBaseUrl("standard_fonts"),
+    iccUrl: resolvePdfAssetBaseUrl("iccs"),
     useSystemFonts: true,
   });
 }

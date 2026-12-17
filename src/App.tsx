@@ -142,6 +142,25 @@ export default function App() {
   const [pencilDetected, setPencilDetected] = useState<boolean>(false);
   const [nativePencilInfo, setNativePencilInfo] = useState<NativePencilInfo | null>(null);
   const [activeSketch, setActiveSketch] = useState<ActiveSketchController | null>(null);
+  const handleActivateSketch = useCallback((next: ActiveSketchController | null) => {
+    setActiveSketch((prev) => {
+      if (prev === next) return prev;
+      if (
+        prev &&
+        next &&
+        prev.sketchId === next.sketchId &&
+        prev.canUndo === next.canUndo &&
+        prev.canRedo === next.canRedo &&
+        prev.strokeCount === next.strokeCount &&
+        prev.undo === next.undo &&
+        prev.redo === next.redo &&
+        prev.runOcrToMarkdown === next.runOcrToMarkdown
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
   const [squeezePalette, setSqueezePalette] = useState<{
     open: boolean;
     x: number;
@@ -1111,7 +1130,7 @@ export default function App() {
                       isFullScreen={isNoteFullScreen}
                       onToggleFullScreen={() => setIsNoteFullScreen((f) => !f)}
                       activeSketch={activeSketch}
-                      onActivateSketch={setActiveSketch}
+                      onActivateSketch={handleActivateSketch}
                       onSelectTool={selectToolWithHistory}
                       onSelectColor={setColor}
                       onSelectWidth={setStrokeWidth}

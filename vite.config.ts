@@ -10,6 +10,67 @@ export default defineConfig(() => {
   return {
     base,
     plugins: [
+      {
+        name: 'pdfjs-static-assets',
+        configureServer(server) {
+          const pdfjsRoot = path.resolve(__dirname, 'node_modules/pdfjs-dist');
+          const allowedSubdirs = new Set(['wasm', 'cmaps', 'standard_fonts', 'iccs']);
+          const mimeByExt: Record<string, string> = {
+            '.wasm': 'application/wasm',
+            '.js': 'application/javascript; charset=utf-8',
+            '.mjs': 'application/javascript; charset=utf-8',
+            '.bcmap': 'application/octet-stream',
+            '.pfb': 'application/octet-stream',
+            '.ttf': 'font/ttf',
+            '.icc': 'application/vnd.iccprofile',
+          };
+          const normalizedBase = base.endsWith('/') ? base : `${base}/`;
+          const prefix = normalizedBase === './' ? '/pdfjs/' : `${normalizedBase}pdfjs/`;
+
+          server.middlewares.use((req, res, next) => {
+            const rawUrl = req.url?.split('?')[0] ?? '';
+            if (!rawUrl.startsWith(prefix)) {
+              next();
+              return;
+            }
+            const rel = decodeURIComponent(rawUrl.slice(prefix.length));
+            const [subdir, ...rest] = rel.split('/');
+            if (!subdir || !allowedSubdirs.has(subdir) || rest.length === 0) {
+              next();
+              return;
+            }
+            const targetDir = path.resolve(pdfjsRoot, subdir);
+            const targetFile = path.resolve(targetDir, ...rest);
+            if (
+              !targetFile.startsWith(targetDir + path.sep) ||
+              !fs.existsSync(targetFile) ||
+              !fs.statSync(targetFile).isFile()
+            ) {
+              next();
+              return;
+            }
+            const ext = path.extname(targetFile).toLowerCase();
+            res.setHeader('Content-Type', mimeByExt[ext] ?? 'application/octet-stream');
+            res.setHeader('Cache-Control', 'public, max-age=86400');
+            fs.createReadStream(targetFile).pipe(res);
+          });
+        },
+        writeBundle() {
+          const pdfjsRoot = path.resolve(__dirname, 'node_modules/pdfjs-dist');
+          const distPdfjs = path.resolve(__dirname, 'dist/pdfjs');
+          for (const subdir of ['wasm', 'cmaps', 'standard_fonts', 'iccs']) {
+            const src = path.resolve(pdfjsRoot, subdir);
+            const dest = path.resolve(distPdfjs, subdir);
+            if (fs.existsSync(src)) {
+              fs.cpSync(src, dest, {
+                recursive: true,
+                force: true,
+                filter: (filePath) => !path.basename(filePath).startsWith('LICENSE'),
+              });
+            }
+          }
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({
@@ -48,8 +109,22 @@ export default defineConfig(() => {
         },
         workbox: {
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2}'],
+          globPatterns: ['**/*.{js,mjs,css,html,ico,png,svg,woff,woff2,wasm}'],
           runtimeCaching: [
+            {
+              urlPattern: /\/pdfjs\/(?:wasm|cmaps|standard_fonts|iccs)\/.*/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'pdfjs-decoders-cache',
+                expiration: {
+                  maxEntries: 250,
+                  maxAgeSeconds: 60 * 60 * 24 * 365,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'CacheFirst',

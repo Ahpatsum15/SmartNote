@@ -96,6 +96,37 @@
       return { promise, resolve, reject };
     };
   }
+
+  // URL.parse (used by PDF.js v6 isValidFetchUrl for wasmUrl/cMapUrl/standardFontDataUrl)
+  const urlCtor = URL as typeof URL & {
+    parse?: (url: string | URL, base?: string | URL) => URL | null;
+  };
+  if (typeof urlCtor.parse !== "function") {
+    urlCtor.parse = (url: string | URL, base?: string | URL) => {
+      try {
+        return base !== undefined ? new URL(url, base) : new URL(url);
+      } catch {
+        return null;
+      }
+    };
+  }
+
+  // Response.prototype.bytes (used by PDF.js v6 fetchData/fetchBinaryData for WASM & fonts)
+  if (typeof Response !== "undefined") {
+    const respProto = Response.prototype as Response & {
+      bytes?: () => Promise<Uint8Array>;
+    };
+    if (typeof respProto.bytes !== "function") {
+      Object.defineProperty(respProto, "bytes", {
+        configurable: true,
+        writable: true,
+        async value(this: Response): Promise<Uint8Array> {
+          const buf = await this.arrayBuffer();
+          return new Uint8Array(buf);
+        },
+      });
+    }
+  }
 })();
 
 export {};

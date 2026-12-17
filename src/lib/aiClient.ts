@@ -557,6 +557,7 @@ export async function askPdfAreaWithDocumentContext(
     "You are an expert academic research tutor embedded inside an iPad PDF studio. " +
     "The researcher has selected a specific area (equation, passage, proof step, table, or figure) on a page of a research paper and asked a question. " +
     "You are given BOTH a high-resolution visual crop of the selected region AND the full extracted text of the entire PDF document across pages. " +
+    "For older scanned papers where embedded OCR text may contain typos, broken math notation, or be absent, ALWAYS trust the attached high-resolution visual crop as the ground truth for equations, symbols, and wording. " +
     "Use the whole document context to resolve mathematical symbols/notation defined earlier in the paper, connect the selected passage to the paper's core methodology and results, and cite relevant page numbers like (p. 2) when referencing other sections. " +
     "Format inline math with $...$ and display equations with $$...$$ so KaTeX renders them crisply. Keep explanations rigorous, intuitive, and well-structured.";
 
